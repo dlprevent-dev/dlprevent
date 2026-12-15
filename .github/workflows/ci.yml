@@ -60,6 +60,18 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --target x86_64-pc-windows-gnu -p deelpe-winagent -p deelpe-sensors --all-targets -- -D warnings
 
+  windows-quarantine:
+    # Exercise real file handles, access lists and NTFS sharing semantics.
+    # The test uses a temporary directory. No service or enrollment needed.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --target x86_64-pc-windows-gnu -p deelpe-winagent ntfs_capture_restore_replay_and_permanent_removal
+
   web:
     runs-on: ubuntu-latest
     defaults:

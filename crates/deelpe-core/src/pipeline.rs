@@ -234,6 +234,7 @@ mod tests {
                 allow: vec![],
                 enforce,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..Default::default()
         }

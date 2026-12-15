@@ -74,6 +74,7 @@
     editing = r ? { ...r } : { name: '', path: '', scope: 'all', agent_id: null, source_id: null, allowed_groups: [], lockdown: false, strict: false, allow_destinations: [], enforce: false, hard_max_files: 100, window_secs: 60, ad_lock: false, enabled: true };
     guardEnabled = r?.linux_guard != null;
     guardText = (r?.linux_guard ?? []).join('\n');
+    editing.windows_copy = r?.windows_copy ?? (r?.enforce ? 'delete' : 'report');
     editing.linux_copy = { action: 'report', exempt_processes: [], ...r?.linux_copy };
     copyExempt = editing.linux_copy.exempt_processes.join('\n');
     editing.allowed_groups ??= [];
@@ -200,6 +201,7 @@
             <td class="num nowrap">{r.hard_max_files} files<div class="cell-2">in {r.window_secs} s</div></td>
             <td>
               {#if r.strict}<span class="badge bad"><Icon name="lock" size={11} /> Strict{r.enforce ? ' + enforce' : ''}</span>{/if}
+              {#if r.strict && r.enforce}<div class="cell-2">Copies · Windows {r.windows_copy} · Linux {r.linux_copy.action}</div>{/if}
               {#if r.linux_guard != null}<span class="badge warn">Linux open guard{r.linux_guard.length ? '' : ' · all programs'}</span>{/if}
               {#if r.lockdown}<span class="badge warn"><Icon name="lock" size={11} /> Lockdown</span>{/if}
               {#if r.ad_lock}<span class="badge warn">AD lock</span>{/if}
@@ -286,9 +288,27 @@
               An empty list means nothing may leave at all.</div>
           </div>
           <label class="check" style="margin-top:12px"><input type="checkbox" bind:checked={editing.enforce} />
-            <span class="t"><b>Enforce</b><span>Restrict the reader’s network for a minute on Windows, Linux and Macs with the network filter enabled. Windows workstations also delete forbidden copies and can refuse Firefox uploads. Linux reports copies unless you choose an action below. Administrators can restore quarantined copies under Monitoring → Quarantine. Permanent deletion cannot be undone. Removable volumes can raise alerts too. Same-filesystem moves are report-only where FAN_RENAME is available.</span></span></label>
+            <span class="t"><b>Enforce</b><span>Restrict the reader’s network for a minute on Windows, Linux and Macs with the network filter enabled. Windows workstations can also refuse Firefox uploads. Choose a copy action for each platform below. Administrators can restore quarantined copies under Monitoring → Quarantine. Permanent deletion cannot be undone. Removable volumes can raise alerts too. Same-filesystem moves are report-only where FAN_RENAME is available.</span></span></label>
           <div class="hint">The Linux open guard works independently of Enforce. The cage needs cgroup v2 and nftables. Both the deb and RPM install nftables. Check network cage health on the agent.
             A Mac cages only with the network filter enabled in the DLPrevent app; without it, it reports.</div>
+          {#if editing.enforce}
+            <div class="field" style="margin-top:12px">
+              <label for="windows-copy">Windows workstation copies after the write</label>
+              <select id="windows-copy" bind:value={editing.windows_copy}>
+                <option value="report">Report only</option>
+                <option value="quarantine">Quarantine</option>
+                <option value="delete">Delete permanently</option>
+              </select>
+              {#if editing.windows_copy === 'delete'}
+                <div class="hint">Windows will attempt to lock and delete the copy. There is no restore option.</div>
+              {:else}
+                <div class="hint">Older Windows agents only report this rule, including network and browser activity. Upgrade workstations before rollout.</div>
+                {#if editing.windows_copy === 'quarantine'}
+                  <div class="hint">For eligible local NTFS copies. Busy or unsupported files stay in place. Test backup jobs before enabling this action.</div>
+                {/if}
+              {/if}
+            </div>
+          {/if}
           {#if editing.enforce && editing.linux_copy}
             <div class="field" style="margin-top:12px">
               <label for="copy-action">Linux copies after the write</label>

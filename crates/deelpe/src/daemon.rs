@@ -773,6 +773,7 @@ async fn apply_central_config(
             allow: r.allow_destinations.clone(),
             enforce: r.enforce,
             linux_copy: r.linux_copy.clone(),
+            windows_copy: None,
         })
         .collect();
     let old = std::mem::take(&mut cstate.managed);

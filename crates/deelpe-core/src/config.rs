@@ -113,11 +113,13 @@ pub struct Strict {
     /// on macOS, `deelpe/src/cage.rs`). On a Windows workstation the browser
     /// connector also refuses an upload before the first byte
     /// (`winagent::browser`, **Firefox only** — Chrome and Edge are
-    /// reported after the fact), and a copy that left the folder is deleted
-    /// again ([`crate::enforce::Action::DeleteCopy`]). See ADR 0002.
+    /// reported after the fact), and the copy action runs after a write ([`crate::enforce::Action::DeleteCopy`]). See ADR 0002.
     pub enforce: bool,
     #[serde(default, skip_serializing_if = "LinuxCopy::is_default")]
     pub linux_copy: LinuxCopy,
+    /// Absent on older workstation configurations, which delete on Enforce.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_copy: Option<CopyAction>,
 }
 
 /// Indexer, backup, cloud sync and virus scanner read everything and send
@@ -423,6 +425,7 @@ pub fn add_path_aliases(cfg: &mut Config, alias: impl Fn(&Path) -> Option<PathBu
                 allow: s.allow.clone(),
                 enforce: s.enforce,
                 linux_copy: s.linux_copy.clone(),
+                windows_copy: s.windows_copy,
             });
         }
     }
@@ -567,12 +570,14 @@ mod tests {
                     allow: vec!["10.0.0.1".into()],
                     enforce: false,
                     linux_copy: Default::default(),
+                    windows_copy: None,
                 },
                 Strict {
                     path: "/srv/GL/Vertraege".into(),
                     allow: vec![],
                     enforce: true,
                     linux_copy: Default::default(),
+                    windows_copy: None,
                 },
             ],
             ..Default::default()
@@ -601,12 +606,14 @@ mod tests {
                     allow: vec!["10.0.0.5".into()],
                     enforce: false,
                     linux_copy: Default::default(),
+                    windows_copy: None,
                 },
                 Strict {
                     path: "/srv/HR".into(),
                     allow: vec![],
                     enforce: true,
                     linux_copy: Default::default(),
+                    windows_copy: None,
                 },
             ],
             ..Default::default()
@@ -715,6 +722,7 @@ mod path_tests {
                 allow: vec!["10.0.0.5".into()],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..Default::default()
         };
@@ -791,6 +799,7 @@ mod path_tests {
                 allow: vec![],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..Default::default()
         };

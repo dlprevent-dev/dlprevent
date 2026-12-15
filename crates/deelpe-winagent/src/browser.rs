@@ -1228,6 +1228,7 @@ mod tests {
                 allow,
                 enforce,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..Default::default()
         }

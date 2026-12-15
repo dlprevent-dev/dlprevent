@@ -2198,6 +2198,7 @@ mod tests {
                 allow: vec![],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2234,6 +2235,7 @@ mod tests {
                 allow: vec![],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2274,6 +2276,7 @@ mod tests {
                 allow: vec![],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2322,6 +2325,7 @@ mod tests {
                 allow: vec![],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2369,6 +2373,7 @@ mod tests {
                 allow: vec![],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2416,6 +2421,7 @@ mod tests {
                 allow: vec![],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2440,6 +2446,7 @@ mod tests {
                 allow: vec![],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg
         };
@@ -2463,6 +2470,7 @@ mod tests {
                 allow: vec!["0.0.0.0/0".into(), "10.0.0.5:443".into()],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2502,6 +2510,7 @@ mod tests {
                 allow: vec![],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2932,6 +2941,7 @@ mod tests {
                 allow: vec!["10.0.0.5:443".into()],
                 enforce: false,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2984,6 +2994,7 @@ mod tests {
                 allow: vec![],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -3034,6 +3045,7 @@ mod tests {
                 allow: vec![],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -3070,6 +3082,7 @@ mod tests {
                 allow: vec![],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -3104,6 +3117,7 @@ mod tests {
                 allow: vec![],
                 enforce: false,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -3161,6 +3175,7 @@ mod tests {
                 allow: vec![],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -3206,6 +3221,7 @@ mod tests {
                 allow: vec![],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -4286,6 +4302,7 @@ mod tests {
                 allow: vec![],
                 enforce: true,
                 linux_copy: Default::default(),
+                windows_copy: None,
             }],
             min_bytes_out: 1000,
             ..Default::default()

@@ -336,6 +336,30 @@ fn is_directory_open(rec: *mut EVENT_RECORD) -> bool {
     super::tdh::prop_u32(rec, "CreateOptions").is_some_and(|o| o & FILE_DIRECTORY_FILE != 0)
 }
 
+// Only opt-in quarantine needs an object reference across the event
+// queue. ETW supplies a name, not a handle for the agent to keep.
+pub static PIN_WRITES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn pin_write(path: &str, pid: u32) -> Option<std::sync::Arc<std::fs::File>> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::*;
+    if !PIN_WRITES.load(std::sync::atomic::Ordering::Relaxed)
+        || pid == std::process::id()
+        || !deelpe_core::quarantine::windows_path(path)
+        || wanted(path)
+    {
+        return None;
+    }
+    // Attribute-only access can coexist with a writer. Do not follow a
+    // final reparse point. The worker reopens this object, never the name.
+    std::fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES.0)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(path)
+        .ok()
+        .map(std::sync::Arc::new)
+}
+
 fn file_event(ctx: &mut Ctx, rec: *mut EVENT_RECORD, id: u16) -> Option<Event> {
     let obj = super::tdh::prop_u64(rec, "FileObject")?;
     match id {
@@ -400,7 +424,11 @@ fn file_event(ctx: &mut Ctx, rec: *mut EVENT_RECORD, id: u16) -> Option<Event> {
                 FileAction::Write
             };
             Some(Event::File(FileEvent {
-                closed_file: None,
+                closed_file: if id == EV_FILE_WRITE {
+                    pin_write(&path, pid)
+                } else {
+                    None
+                },
                 at: Utc::now(),
                 process: ctx.procs.get(pid),
                 path: path.into(),

@@ -460,7 +460,7 @@ pub(crate) fn own_sid() -> Option<String> {
 }
 
 /// Access list for the private files, extended by our own account.
-fn sddl_private() -> String {
+pub(crate) fn sddl_private() -> String {
     match own_sid() {
         // LocalSystem and the administrators are already in there.
         Some(sid) if sid != "S-1-5-18" => format!("{SDDL_PRIVATE_BASE}(A;OICI;FA;;;{sid})"),

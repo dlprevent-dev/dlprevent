@@ -61,8 +61,8 @@ and, in the places where it matters most, to make the answer *"nothing did"*.
   program loses its network on all three systems, and on a Windows
   workstation the browser upload is refused before a byte moves (Firefox
   straight away; Chrome and Edge once the browser is enrolled in its
-  vendor's management) and a copy that made it out of the folder is deleted
-  again.
+  vendor's management). On Windows workstations and Linux, choose
+  **Report**, **Quarantine** or **Delete** for copies after the write.
 
 **And a promise about what it is not.** This is a detection tool with a
 narrow enforcement edge, not a guarantee. Nobody can stop a photograph of a
@@ -105,10 +105,10 @@ dashboard; all of it is the operator's decision.
 
 **It detects. It does not make data loss impossible.** DLPrevent watches the
 folders you name and reports when a program reads from one of them and then
-sends data outward. What it stops before the bytes move is narrow: a strict
-folder deletes the copy and cages the sender, and a browser upload is
-refused — in Firefox straight away, in Chrome and Edge once the browser is
-cloud-managed. Everything else is reported after the fact, or not seen at
+sends data outward. An enforced strict folder can cage the sender and act
+on an eligible copy after the write. A browser upload can be refused in
+Firefox straight away, in Chrome and Edge once the browser is cloud-managed.
+Everything else is reported after the fact, or not seen at
 all — a photo of the screen, a private phone, an encrypted container, a
 channel nobody monitors. Treat it as one control among several, never as the
 one that makes the others unnecessary.
@@ -200,15 +200,14 @@ can judge, and it stays the operator's responsibility.
   the first byte, the network of the sending program, the copy that left the
   folder.
 - **Copying out of a strict folder is forbidden as well** — to local disk,
-  a USB stick or a network drive. On a Windows workstation the agent removes
-  the copy again when "Enforce" is set. The Mac only reports it.
-  Linux defaults to reporting, including on upgrade. Strict rules with
-  **Enforce** can [quarantine or delete eligible copies](docs/INSTALL.md#linux-copy-actions)
-  in administrator-controlled directories after the write.
-  In [Monitoring → Quarantine](docs/INSTALL.md#restore-a-linux-copy-from-the-dashboard),
-  administrators can restore a copy to its original path or permanently
-  delete the retained copy. Files stay on the Linux agent. Offline requests
-  wait for the agent to reconnect.
+  a USB stick or a network drive. The Mac reports copies. Strict rules with
+  **Enforce** have separate choices for [Windows workstations](docs/INSTALL.md#windows-copy-actions)
+  and [Linux](docs/INSTALL.md#linux-copy-actions). New dashboard rules start
+  on **Report only**. Existing enforced Windows rules retain **Delete**.
+  Windows quarantine targets local NTFS and awaits native validation.
+  Under **Monitoring → Quarantine**, administrators can restore a copy to
+  its original path or permanently delete the retained copy. Files stay on
+  the agent. Offline requests wait for the agent to reconnect.
 - **Linux open guard.** The [dashboard and local configuration](docs/INSTALL.md#guarded-folders)
   can refuse file opens. A matching refusal in either policy wins.
 - **AI agents (Linux).** Every tool call of a Hermes agent — tool, command,

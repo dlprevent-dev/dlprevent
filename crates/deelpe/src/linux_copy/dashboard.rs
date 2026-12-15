@@ -55,6 +55,7 @@ pub(super) fn inspect(vault: &Path, id: &str) -> Result<(Record, Entry)> {
     let info = Entry {
         id: id.into(),
         original: record.original.to_str().context("invalid path")?.into(),
+        owner_sid: None,
         uid: record.uid,
         gid: record.gid,
         size: record.size,

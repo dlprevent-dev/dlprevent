@@ -9,9 +9,9 @@
 
   type Action = 'restore' | 'delete';
   type Entry = {
-    agent_id: string; agent: string; last_seen: string | null; revoked: boolean;
+    kind: 'linux' | 'windows_client'; agent_id: string; agent: string; last_seen: string | null; revoked: boolean;
     entry_id: string; revision: string; present: boolean; alert: number | null;
-    metadata: { original: string; uid: number; gid: number; quarantined_at: string; size: number };
+    metadata: { original: string; uid: number; gid: number; owner_sid?: string; quarantined_at: string; size: number };
     pending: Action | null; requested_by: string | null; requested_at: string | null;
     result: 'failed' | 'restored' | null; message: string | null;
   };
@@ -21,7 +21,7 @@
   let filter = $state('');
   let busy = $state(false);
   const rows = $derived((inventory.data ?? []).filter((r) => {
-    const text = [r.metadata.original, r.agent, r.entry_id, r.alert, r.metadata.uid, r.metadata.gid].join(' ');
+    const text = [r.metadata.original, r.agent, r.entry_id, r.alert, r.metadata.owner_sid ?? [r.metadata.uid, r.metadata.gid].join(" ")].join(' ');
     return text.toLowerCase().includes(search.trim().toLowerCase())
       && (!filter || (r.pending ? 'queued' : r.result ?? 'held') === filter);
   }));
@@ -57,7 +57,7 @@
     <button class="btn" onclick={inventory.reload}><Icon name="refresh" />Refresh</button>
   {/snippet}
 </PageHead>
-<p class="muted intro">Files stay on their Linux agents. Offline agents pick up queued actions when they reconnect. See the <a href="/audit">audit log</a> for completed actions.</p>
+<p class="muted intro">Files stay on their agents. Offline agents pick up queued actions when they reconnect. See the <a href="/audit">audit log</a> for completed actions.</p>
 
 <div class="toolbar">
   <SearchBox bind:value={search} placeholder="Path, agent, owner or alert…" />
@@ -83,14 +83,14 @@
         <b>No matching copies</b><button class="btn sm" onclick={() => { search = ''; filter = ''; }}>Clear filters</button>
       {:else}
         <b>No quarantined copies reported</b>
-        <span>Updated Linux agents report retained copies at check-in. Configure copy actions in <a href="/rules">Rules</a>.</span>
+        <span>Updated Linux and Windows workstation agents report retained copies at check-in. Configure copy actions in <a href="/rules">Rules</a>.</span>
       {/if}
     </div>
   {:else}
     <div class="tablewrap">
       <table>
         <thead><tr>
-          {#each ['Original path', 'Linux agent', 'Owner (UID / GID)', 'Quarantined (' + tzName() + ')', 'Status', 'Actions'] as title}
+          {#each ['Original path', 'Agent', 'Owner', 'Quarantined (' + tzName() + ')', 'Status', 'Actions'] as title}
             <th><span class="th">{title}</span></th>
           {/each}
         </tr></thead>
@@ -107,9 +107,10 @@
                 </div>
               </td>
               <td><strong>{r.agent}</strong>
+                <div class="meta">{r.kind === 'windows_client' ? 'Windows' : 'Linux'}</div>
                 <div class="meta">{r.revoked ? 'Revoked' : r.last_seen ? 'Seen ' + fmtTime(r.last_seen) : 'No check-in'}</div>
               </td>
-              <td class="mono">{m.uid} / {m.gid}</td>
+              <td class="mono owner">{#if m.owner_sid}{m.owner_sid}{:else}UID {m.uid} · GID {m.gid}{/if}</td>
               <td title={fmtUtc(m.quarantined_at)}>{fmtTime(m.quarantined_at)}</td>
               <td>
                 {#if r.pending}
@@ -144,6 +145,7 @@
 <style>
   .intro { margin: 0 0 18px; }
   td { vertical-align: top; overflow-wrap: anywhere; }
+  .owner { max-width: 17em; font-size: 12px; }
   .path { min-width: 180px; width: 23%; }
   td:nth-child(2) { width: 17%; }
   .path bdi { white-space: pre-wrap; }
@@ -155,7 +157,7 @@
     td { border: 0; min-width: 0; padding: 6px; }
     td:nth-child(2) { width: auto; }
     .path, td:last-child { width: auto; grid-column: 1 / -1; }
-    td:nth-child(3)::before { content: 'UID / GID '; }
+    .owner::before { content: 'Owner '; }
     td:nth-child(4)::before { content: 'Quarantined '; }
   }
 </style>

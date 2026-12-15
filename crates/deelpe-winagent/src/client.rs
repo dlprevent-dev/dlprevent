@@ -11,18 +11,14 @@
 //! Word. It only becomes visible here: the same process that read from
 //! `\\srv\GL` sends outwards afterwards.
 //!
-//! If the folder is in the rule as a **strict folder**, every destination
-//! outside the allow list is forbidden, and with "Stop the sender" the
-//! sending process is halted. The same goes for the copy to one's own disk,
-//! to a stick or to a network drive: there is no sender there — the copier is
-//! Explorer, and it does not get halted. What has to go instead of it is the
-//! copy.
+//! A denied strict copy can be reported, quarantined or deleted. The
+//! network cage and Firefox connector are independent of the copy action.
 
 use crate::config::{AgentState, CentralConfig};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use deelpe_core::central::{AgentConfig, AgentStatus, Report, Rule, SensorHealth, API_VERSION};
-use deelpe_core::config::{Config, Strict};
+use deelpe_core::config::{Config, CopyAction, Strict};
 use deelpe_core::correlate::Correlator;
 use deelpe_core::event::Event;
 use deelpe_core::learn::Learner;
@@ -129,6 +125,13 @@ impl Policy {
             paths: &watched,
             taint_ttl: cfg.sensor_taint_ttl(),
         });
+        #[cfg(windows)]
+        deelpe_sensors::windows::etw::PIN_WRITES.store(
+            cfg.strict
+                .iter()
+                .any(|r| r.enforce && r.windows_copy == Some(CopyAction::Quarantine)),
+            std::sync::atomic::Ordering::Relaxed,
+        );
         *self.connector.write().await = cfg.clone();
         self.state.lock().await.corr.set_config(cfg);
     }
@@ -155,6 +158,9 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
         Box::new(cfg.clone()),
     )?;
     let mut st = AgentState::load();
+    // An older client could have cached this generation without the
+    // workstation action. Request a complete policy once on startup.
+    let mut need_policy = true;
     // Counts the update attempts per checksum; see `update::Updater`.
     let mut updater = crate::update::Updater::default();
     let started = Utc::now();
@@ -282,6 +288,10 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
     let st_ev = state.clone();
     let cages_ev = cages.clone();
     let alerted_ev = alerted.clone();
+    #[cfg(windows)]
+    let captures = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+    #[cfg(windows)]
+    let live = policy.connector();
     tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
             // The cage hangs off the touch, not off the finding: it has to
@@ -317,7 +327,58 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
                 continue;
             };
             let cfg = s.corr.config();
-            deelpe_core::pipeline::enforce(cfg, &mut judged, &EndpointEnforcer { ev: &ev, cfg });
+            // ETW delivers a write while the writer may still be busy.
+            // Never sleep or copy file contents under the correlator lock.
+            #[cfg(windows)]
+            if copy_action(cfg, judged.alert()) == CopyAction::Quarantine
+                && deelpe_core::enforce::action_for(cfg, judged.alert())
+                    == deelpe_core::enforce::Action::DeleteCopy
+            {
+                if let Event::File(file) = &ev {
+                    let key = (
+                        judged.alert().id,
+                        deelpe_core::path::norm(&file.path.to_string_lossy()),
+                    );
+                    let mut active = captures.lock().expect("capture queue");
+                    if active.contains(&key) {
+                        continue;
+                    }
+                    if active.len() < 8 && file.closed_file.is_some() {
+                        active.insert(key.clone());
+                        let captures = captures.clone();
+                        let state = st_ev.clone();
+                        let notify = alerted_ev.clone();
+                        let live = live.clone();
+                        let cfg = cfg.clone();
+                        let user = crate::procuser::of(judged.alert().pid);
+                        tokio::task::spawn_blocking(move || {
+                            let adapter = EndpointEnforcer {
+                                ev: &ev,
+                                cfg: &cfg,
+                                live: Some(&live),
+                            };
+                            deelpe_core::pipeline::enforce(&cfg, &mut judged, &adapter);
+                            let mut alert = judged.into_alert();
+                            alert.user = user;
+                            warn!("ALERT #{} {:?}", alert.id, alert.reason);
+                            file_pending(&mut state.blocking_lock(), alert);
+                            captures.lock().expect("capture queue").remove(&key);
+                            notify.notify_one();
+                        });
+                        continue;
+                    }
+                }
+            }
+            deelpe_core::pipeline::enforce(
+                cfg,
+                &mut judged,
+                &EndpointEnforcer {
+                    ev: &ev,
+                    cfg,
+                    #[cfg(windows)]
+                    live: None,
+                },
+            );
             let mut a = judged.into_alert();
             a.user = crate::procuser::of(a.pid);
             warn!(
@@ -347,6 +408,8 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
     // Checksum of the roaming state the central server last accepted; see
     // `roaming_to_send`. Empty after a start: it goes along once.
     let mut roaming_sent = String::new();
+    #[cfg(windows)]
+    let mut quarantine_cursor = String::new();
     loop {
         // Fetched before the state lock so that the reporting loop does not
         // wait on a cage that is just being put up.
@@ -398,7 +461,7 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
             // Only report what we really run: then the central leaves the
             // rules out of the answer. Without a ruleset version we report
             // none and get them with the next report.
-            generation: configured.then_some(st.generation),
+            generation: (configured && !need_policy).then_some(st.generation),
             // What has already been carried out, so that the central ticks
             // it off and does not repeat the same command in every report.
             learn_done: st.learn_done.clone(),
@@ -501,8 +564,9 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
                 if deelpe_core::central::adopt_generation(
                     new_config.generation,
                     st.generation,
-                    configured,
+                    configured && !need_policy,
                 ) {
+                    need_policy = false;
                     apply(&new_config, &policy, &mut skipped).await;
                     st.generation = new_config.generation;
                     // Only the adopted version, never a merely received
@@ -520,6 +584,16 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
                         finish_learning: false,
                         ..new_config
                     });
+                }
+                #[cfg(windows)]
+                if let Err(e) = crate::quarantine::exchange(
+                    &session,
+                    policy.connector(),
+                    &mut quarantine_cursor,
+                )
+                .await
+                {
+                    warn!("central quarantine: {e:#}");
                 }
                 if let Some(want) = want_update {
                     if let Err(e) = crate::update::apply(&session, &want, &mut updater).await {
@@ -692,8 +766,9 @@ fn to_config(c: &AgentConfig, skipped: &mut Vec<String>) -> Config {
             .map(|r| Strict {
                 path: PathBuf::from(&r.path),
                 allow: r.allow_destinations.clone(),
-                enforce: r.enforce,
+                enforce: r.enforce || r.windows_copy.is_some(),
                 linux_copy: Default::default(),
+                windows_copy: r.windows_copy,
             })
             .collect(),
         c.learn_days,
@@ -770,19 +845,34 @@ fn sensors(err: &Option<String>, skipped: &[String], cage: Option<String>) -> Ve
     out
 }
 
-/// What this agent can do against a forbidden outflow.
-///
-/// The second adapter at the seam that `deelpe_core::pipeline` spans; the
-/// first one sits in the Mac service. This one alone can remove the copy —
-/// for that it needs the event, because which destination was written is not
-/// in the alert.
+/// Legacy enforced rules have no action field and delete as before.
+fn copy_action(cfg: &Config, alert: &deelpe_core::correlate::Alert) -> CopyAction {
+    cfg.denies(&alert.files, alert.remote, alert.remote_port)
+        .and_then(|rule| rule.windows_copy)
+        .unwrap_or(CopyAction::Delete)
+}
+
 struct EndpointEnforcer<'a> {
     ev: &'a Event,
     cfg: &'a deelpe_core::config::Config,
+    #[cfg(windows)]
+    live: Option<&'a tokio::sync::RwLock<Config>>,
 }
 
 impl deelpe_core::pipeline::Enforcer for EndpointEnforcer<'_> {
-    fn delete_copy(&self, _a: &deelpe_core::correlate::Alert) -> String {
+    fn delete_copy(&self, alert: &deelpe_core::correlate::Alert) -> String {
+        match copy_action(self.cfg, alert) {
+            CopyAction::Report => return "copy reported only".into(),
+            CopyAction::Quarantine => {
+                #[cfg(windows)]
+                if let (Some(live), Event::File(file)) = (self.live, self.ev) {
+                    return crate::quarantine::capture(file, alert, live)
+                        .unwrap_or_else(|e| format!("copy left in place ({e:#})"));
+                }
+                return "copy left in place (quarantine busy or file handle unavailable)".into();
+            }
+            CopyAction::Delete => {}
+        }
         // Never delete anything in the protected folder itself: a mistake
         // here would clear out the share.
         match copied_file(self.ev).filter(|p| !self.cfg.is_watched(p)) {
@@ -937,6 +1027,39 @@ mod tests {
             sender_read_directly: false,
             upload_url: None,
             user: None,
+        }
+    }
+
+    #[test]
+    fn workstation_actions_keep_the_cage_and_respect_legacy_rules() {
+        use serde_json::json;
+        let mut a = alert(7);
+        a.files = vec![GL_FILE.into()];
+        a.remote = None;
+        a.remote_port = None;
+        a.verdict = Verdict::Denied;
+        a.copy_to = Some(r"C:\out".into());
+        for (enforce, wire, expected) in [
+            (true, None, CopyAction::Delete),
+            (false, Some("report"), CopyAction::Report),
+            (false, Some("quarantine"), CopyAction::Quarantine),
+            (true, Some("delete"), CopyAction::Delete),
+        ] {
+            let mut rule = json!({"id":"1","name":"example","path":GL_DIR,"strict":true,
+                "enforce":enforce,"hard_max_files":1,"window_secs":60});
+            if let Some(choice) = wire {
+                rule["windows_copy"] = json!(choice);
+            }
+            let c: AgentConfig = serde_json::from_value(json!({"api_version":1,"generation":1,
+                "learn_days":0,"report_interval_secs":30,"rules":[rule]}))
+            .unwrap();
+            let cfg = to_config(&c, &mut Vec::new());
+            assert!(cfg.strict[0].enforce);
+            assert_eq!(copy_action(&cfg, &a), expected);
+            assert_eq!(
+                deelpe_core::enforce::action_for(&cfg, &a),
+                deelpe_core::enforce::Action::DeleteCopy
+            );
         }
     }
 

@@ -298,15 +298,11 @@ of its own (by design) and cannot resolve anything; for a link, put the
 network behind it into the list. An empty list means nothing may leave at
 all.
 
-**Enforce** (optional) makes the rule act instead of only reporting. Three
-levers do that on a Windows workstation, and none of them touches the sending
-process itself: the browser connector refuses a file upload out of the folder
-**before the first byte** and knows the target URL; the network cage (a WFP
-filter at the ALE layer) takes the network away from a process that has read
-from the folder, without ending it; and a copy that left the folder is locked
-and deleted again. Without the checkbox the folder is watched strictly, but
-nothing is stopped. The Mac has no lever of its own yet — it reports;
-blocking before the first byte needs the Network Extension there.
+**Enforce** enables the Windows workstation network cage and browser
+connector. The copy setting independently selects Report, Quarantine or
+Delete. See [Windows copy actions](INSTALL.md#windows-copy-actions) for
+the upgrade behaviour, local NTFS limits and validation status. With
+Enforce off, a strict folder still raises alerts.
 
 **The sending process is never terminated.** That used to be what this
 checkbox did, and it is gone since 2026-09-09: on that day it killed a user's
@@ -316,8 +312,8 @@ desktop — with it, so it costs work and stops nothing.
 
 **Leaving the folder is forbidden as well, not just sending.** A copy to
 local disk, a USB stick or a network drive out of a strict folder is `denied`
-too. On the Windows workstation the agent deletes such a copy again when
-**Enforce** is set; the Mac only reports it.
+too. Windows workstations and Linux have separate copy settings.
+The Mac only reports copies.
 
 The folder does not have to be in the agent's protection list as well: a
 strict folder is always a protected one. If the rule is switched off or
@@ -383,9 +379,9 @@ the process as touched, plus a minute of lead — `touch_ttl_secs` + 60 s, so
 eleven minutes at the default. The sensor must never be the narrower of the
 two, or it drops the very copy the correlator is still waiting for
 (`Config::sensor_taint_ttl`). If the folder is strict and **Enforce**
-is set, the agent deletes the copy again — and if the copier still
-holds the file open, it keeps trying for ten seconds. Nothing inside the
-protected folder itself is ever deleted.
+is set, the workstation applies its selected action after the write. The
+dashboard lists eligible quarantined copies under **Monitoring → Quarantine**.
+Only administrators can queue restore and permanent removal.
 
 **The rules survive a restart.** The agent writes every rule set it accepts
 to `C:\ProgramData\deelpe\state.json` and puts it back in force at start-up

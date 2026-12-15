@@ -206,6 +206,7 @@ fn config_wire_format() {
             strict: true,
             enforce: true,
             linux_copy: Default::default(),
+            windows_copy: None,
             linux_guard: None,
             hard_max_files: 100,
             window_secs: 60,

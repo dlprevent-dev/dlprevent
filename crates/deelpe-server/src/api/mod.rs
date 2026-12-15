@@ -705,6 +705,82 @@ mod tests {
     }
 
     #[sqlx::test(migrations = "./migrations")]
+    async fn windows_quarantine_uses_the_admin_queue_and_preserves_policy(pool: sqlx::PgPool) {
+        use crate::state::PeerCert;
+        let admin = test_session(&pool, "admin").await;
+        let st = test_app(pool.clone());
+        let ui = router(st.clone(), Router::new());
+        let cookie = ("cookie", admin.as_str());
+        let mut rule = json!({"name":"Strict","path":r"C:\Finance","strict":true,"enforce":true});
+        let created =
+            response_json(send(&ui, "POST", "/api/rules", cookie, rule.clone()).await).await;
+        assert_eq!(created["windows_copy"], "delete", "legacy API default");
+        let path = format!("/api/rules/{}", created["id"].as_str().unwrap());
+        for action in ["quarantine", "report", "delete", "quarantine"] {
+            rule["windows_copy"] = json!(action);
+            let saved = response_json(send(&ui, "PUT", &path, cookie, rule.clone()).await).await;
+            assert_eq!(saved["windows_copy"], action);
+        }
+        rule.as_object_mut().unwrap().remove("windows_copy");
+        let edited = response_json(send(&ui, "PUT", &path, cookie, rule).await).await;
+        assert_eq!(
+            edited["windows_copy"], "quarantine",
+            "an old editor must preserve the action"
+        );
+
+        let id = Uuid::new_v4();
+        let cert = "e".repeat(64);
+        sqlx::query(
+            "INSERT INTO agents (id,name,kind,version,cert_fingerprint,cert_not_after)
+            VALUES ($1,'Win','windows_client','test',$2,now()+interval '1 day')",
+        )
+        .bind(id)
+        .bind(&cert)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let peer = crate::agent::router(st).layer(Extension(PeerCert(cert)));
+        let now = Utc::now();
+        let entry = format!("7-{}", now.timestamp_nanos_opt().unwrap());
+        let owner = "S-1-5-21-123-456-789-1001";
+        let page = json!({"inventory":{"entries":[{
+            "id":entry,"original":r"C:\out\file.txt","owner_sid":owner,
+            "alert_id":7,"quarantined_at":now,"size":10,"record_sha256":"f".repeat(64)
+        }]}});
+        let route = "/agent/quarantine";
+        let dummy = ("x-test", "1");
+        assert_eq!(
+            send(&peer, "POST", route, dummy, page.clone())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let list = "/api/quarantine";
+        let rows = response_json(get(&ui, list, &admin).await).await;
+        assert_eq!(rows[0]["kind"], "windows_client");
+        assert_eq!(rows[0]["metadata"]["owner_sid"], owner);
+        let order = json!({"action":"restore","revision":rows[0]["revision"]});
+        assert_eq!(
+            send(&ui, "POST", &format!("{list}/{id}/{entry}"), cookie, order)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let reply = response_json(send(&peer, "POST", route, dummy, page).await).await;
+        let cmd = &reply["commands"][0];
+        assert_eq!(cmd["entry_id"], entry);
+        assert!(cmd.get("original").is_none());
+        let outcome = json!({"results":[{"command":cmd,"success":false,"message":"File exists"}]});
+        assert_eq!(
+            send(&peer, "POST", route, dummy, outcome).await.status(),
+            StatusCode::OK
+        );
+        let rows = response_json(get(&ui, list, &admin).await).await;
+        assert_eq!(rows[0]["result"], "failed");
+        assert_eq!(rows[0]["message"], "File exists");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
     async fn quarantine_binds_requests_and_receipts_to_the_agent(pool: sqlx::PgPool) {
         use crate::state::PeerCert;
         let admin = test_session(&pool, "admin").await;
@@ -718,7 +794,7 @@ mod tests {
         for (id, key, kind) in [
             (agent, "a", "linux"),
             (Uuid::new_v4(), "b", "linux"),
-            (Uuid::new_v4(), "c", "windows_client"),
+            (Uuid::new_v4(), "c", "windows_server"),
         ] {
             sqlx::query(
                 "INSERT INTO agents (id,name,kind,version,cert_fingerprint,cert_not_after)

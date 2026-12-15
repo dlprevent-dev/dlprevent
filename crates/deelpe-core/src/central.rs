@@ -401,6 +401,10 @@ pub struct Rule {
     pub enforce: bool,
     #[serde(default, skip_serializing_if = "crate::config::LinuxCopy::is_default")]
     pub linux_copy: crate::config::LinuxCopy,
+    /// Set only for enforced Windows workstation rules. Older agents
+    /// understand only enforce=true, which always deletes a copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_copy: Option<crate::config::CopyAction>,
     /// None disables the Linux open guard. Some([]) denies every program.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linux_guard: Option<Vec<String>>,

@@ -739,6 +739,74 @@ Microsoft. An upload out of a strict folder in Chrome or Edge is reported
 afterwards, not blocked — see the connector section in
 [SERVER.md](SERVER.md).
 
+### Windows copy actions
+
+Upgrade the central server and web UI first (migration 0028), then the
+Windows **workstation** agent. File servers continue to monitor access.
+In **Rules**, edit a strict folder, enable **Enforce** and choose **Windows
+workstation copies after the write**. The Linux setting is independent.
+
+| Choice | Windows workstation behaviour |
+| --- | --- |
+| Report only | Raise the alert and leave the file and its permissions alone. |
+| Quarantine | Try to retain the denied copy in a private vault. If the checks fail the original stays in place. |
+| Delete permanently | Use the existing lock and delete action. There is no recovery command. |
+
+New dashboard rules start on Report only. Existing enforced rules retain
+Delete. A legacy API request that **creates** an enforced rule without
+`windows_copy` retains the old deletion behaviour. When editing, an omitted
+field preserves the current choice. API values are `report`, `quarantine`
+and `delete`.
+
+**Mixed versions.** Once they receive a Report or Quarantine rule, older
+workstations report it without enforcing the copy, network or browser
+restrictions for that rule. Updated workstations keep the network cage
+and browser controls independent of the copy action. An offline machine
+continues to use its last received policy, which may still specify Delete.
+Check agent versions and allow a check-in before testing.
+
+The agent tries to reopen the file referenced during event processing for
+up to ten seconds, with up to eight captures at a time. It requires a
+same-name copy to local NTFS, access to read and remove it, and verifiable
+local rule roots. UNC destinations, directory junctions, hard links,
+alternate data streams, encrypted files and files still in use can lead to
+an alert without removal. Quarantine never falls back to permanent deletion.
+Event tracing delivers names after the write. Replacement before the
+sensor opens the file remains a limitation. Test backup tools and large
+copies before rollout. Linux executable exemptions apply only to Linux.
+
+The private vault at `C:\ProgramData\deelpe\quarantine` allows SYSTEM,
+administrators and the service account. Keep it outside protected trees
+and provide space for the copies. The agent records the owner SID, access
+list, original path, directory identity, size, timestamps and local alert
+ID. File contents and the access list stay on the workstation. Resetting
+a non-persistent desktop can discard the vault.
+
+To release a file, open **Monitoring → Quarantine** as an administrator.
+Check the Windows agent, path, owner SID and alert. Choose **Restore**
+and confirm. The original directory must still exist on the same volume.
+Restore refuses to overwrite and reapplies the stored DACL and modification
+time. The restored file is owned by the creating service or its default
+owner. The original SID is shown for reference. Verify the restored file
+before choosing **Permanently delete** to remove just the vault copy.
+Offline orders wait for check-in. **System → Audit log** records the request
+and result. Use the dashboard for Windows restore. The local `deelpe restore`
+command is for Linux.
+
+**Validation status.** The Windows x64 binary and NTFS test were cross-built.
+Server tests and dashboard checks used a test database. Native Windows
+capture and restore still need verification. On a Windows test workstation
+with the GNU Rust target, run the following in the repository.
+
+```powershell
+cargo test --locked -p deelpe-winagent --target x86_64-pc-windows-gnu ntfs_capture_restore_replay_and_permanent_removal
+```
+
+Then use a disposable strict folder and a same-name copy in a second
+folder. Check the denied alert, test offline restore and verify the file
+hash. Repeat restore with the destination occupied and confirm it fails.
+Delete the retained entry and verify the restored file still exists.
+
 ### Updating
 
 Run this from any directory, not from `C:\Program Files\deelpe` — a shell

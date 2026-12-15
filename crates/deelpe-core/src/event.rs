@@ -46,7 +46,7 @@ pub struct FileEvent {
     /// (device, inode) of the file, if the sensor supplies it: detects hard links.
     #[serde(default)]
     pub inode: Option<(u64, u64)>,
-    /// Linux keeps the kernel file reference alive through the queue. This
+    /// Linux close events and opt-in Windows writes pin the file. This
     /// prevents inode reuse between notification and enforcement.
     #[serde(skip)]
     pub closed_file: Option<std::sync::Arc<std::fs::File>>,

@@ -8,7 +8,7 @@ use sqlx::PgPool;
 pub(super) async fn list(State(st): State<Shared>, _: Admin) -> R<Vec<Value>> {
     let rows = sqlx::query_scalar(
         "SELECT to_jsonb(q) || jsonb_build_object(
-             'agent', a.name, 'last_seen', a.last_seen, 'revoked', a.revoked_at IS NOT NULL,
+             'agent', a.name, 'kind', a.kind, 'last_seen', a.last_seen, 'revoked', a.revoked_at IS NOT NULL,
              'alert', l.id)
          FROM quarantine q JOIN agents a ON a.id = q.agent_id
          LEFT JOIN alerts l ON COALESCE(l.agent_id,l.source_id) = q.agent_id
@@ -48,7 +48,7 @@ pub(super) async fn queue(
              requested_by=$4, requested_at=now(), result=NULL, message=NULL, completed_at=NULL
          FROM agents a WHERE q.agent_id=$1 AND q.entry_id=$2 AND q.revision=$5
            AND q.present AND q.pending IS NULL AND a.id=q.agent_id
-           AND a.kind='linux' AND a.revoked_at IS NULL
+           AND a.kind IN ('linux','windows_client') AND a.revoked_at IS NULL
          RETURNING q.revision, q.metadata->>'original'",
     )
     .bind(agent)
