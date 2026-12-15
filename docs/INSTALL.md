@@ -945,7 +945,31 @@ The usual reason is a container or an image build, where
 `/usr/sbin/policy-rc.d` suppresses service starts. On an ordinary host that
 file does not exist.
 
-On any other distribution the same binary works on its own:
+### RPM for Enterprise Linux 9
+
+Build the deb as above. On an EL9 builder of the same architecture with
+`rpm-build binutils cpio` installed, put the extracted
+`dist/deelpe-linux-arm64` or `dist/deelpe-linux-amd64` in the same checkout.
+Run `scripts/build-agent-rpm.sh` (optional argument is the release number,
+default 1). It checks the packaged binary byte for byte for dashboard updates.
+Sign the RPM with your distribution key before rollout.
+
+```bash
+sudo dnf install ./dist/deelpe-0.2.0-1.el9.aarch64.rpm
+systemctl is-active deelpe
+sudo dnf upgrade ./dist/deelpe-0.2.0-2.el9.aarch64.rpm
+sudo dnf remove deelpe
+```
+
+The RPM requires iproute, nftables and sqlite-libs. Installation enables and
+starts the service. Upgrade restarts a running service. Removal disables and
+stops it and retains configuration and state. On Rocky 9.9 ARM64 with
+SELinux enforcing, `scripts/test-agent-rpm.sh` passed the VM checks and the
+install, release 1 to 2 upgrade and removal sequence with 0.2.0.
+
+### Manual installation
+
+To install the binary directly on a compatible distribution:
 
 ```bash
 sudo install -m 755 deelpe /usr/local/bin/deelpe

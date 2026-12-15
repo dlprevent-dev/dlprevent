@@ -276,7 +276,7 @@
           </div>
           <label class="check" style="margin-top:12px"><input type="checkbox" bind:checked={editing.enforce} />
             <span class="t"><b>Enforce</b><span>Restrict the reader’s network for a minute on Windows, Linux and Macs with the network filter enabled. Windows workstations also delete forbidden copies and can refuse Firefox uploads. Linux reports copies.</span></span></label>
-          <div class="hint">Linux needs cgroup v2 and nftables. Check network cage health on the agent.
+          <div class="hint">Linux needs cgroup v2 and nftables. Both the deb and RPM install nftables. Check network cage health on the agent.
             A Mac cages only with the network filter enabled in the DLPrevent app; without it, it reports.</div>
         {/if}
       </fieldset>

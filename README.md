@@ -252,7 +252,7 @@ never learned and always reported.
 
 For environments with file servers, NAS boxes and several workstations. One
 installation per customer, deliberately without tenants. Docker or
-Ubuntu/Debian package. See the [Linux VM results](docs/INSTALL.md#linux-vm-checks) for the tested kernels and architectures.
+Ubuntu/Debian package and an RPM for EL9. See the [Linux VM results](docs/INSTALL.md#linux-vm-checks) for the tested kernels and architectures.
 
 - **Dashboard with login:** open alerts, verdicts, reads per folder, top
   readers, working through warnings. Narrow the list by time, source,
