@@ -893,12 +893,15 @@ itself: [HERMES.md](HERMES.md).
 
 On 2026-12-15 we ran the same ARM64 agent (0.2.0, source 3328b90) in
 three Lima VMs. The Debian 12 build needed glibc 2.34 and started on all
-three. We installed the deb on Ubuntu and its binary and unit on Rocky.
+three. We first installed the deb on Ubuntu and its binary and unit on
+Rocky. We repeated the checks with the completed deb and RPM. Both shipped
+the same agent (SHA-256
+`995b70694c8a494cac1ff0b7a8763271973645d3e873d413fc97fad81d42a8e4`).
 
 | Guest | Kernel | glibc | systemd start | cp alert | TCP cage | Open guard |
 |---|---|---|---|---|---|---|
 | Ubuntu 22.04.5 | 5.15.0-203-generic | 2.35 | pass | pass | pass | pass |
-| Ubuntu 24.04 | 6.8.0-147-generic | 2.39 | pass | pass | pass | pass |
+| Ubuntu 24.04.5 | 6.8.0-147-generic | 2.39 | pass | pass | pass | pass |
 | Rocky Linux 9.9, SELinux enforcing | 5.14.0-741.22.1.el9_9 | 2.34 | pass | pass | pass | pass |
 
 Run `sudo bash scripts/test-agent-vm.sh` on a fresh, disposable VM with
@@ -1031,11 +1034,9 @@ sleep 5 && deelpe alerts              # → one alert, verdict "inbound"
 **`touch` and `mkdir` produce nothing, and that is not a fault.** fanotify
 reports a write when a byte is written; `touch` creates an empty file
 without writing one, so no event comes into being at all. Directories are
-deliberately not reported either — browsing a folder carries nothing out. A
-`mv` from elsewhere on the same filesystem is invisible for the same reason:
-the content never moves, and the file keeps its creation time (see
-`deelpe_core::inbound`, which names that ceiling on all three platforms).
-Test with content, or with `cp`.
+deliberately not reported either. Browsing a folder carries nothing out.
+A file moved across a protected boundary on the same filesystem can
+generate a separate rename event. Test ordinary writes with content or `cp`.
 
 Measured on 2026-09-12: `mkdir` and `touch` → nothing, `echo … >` and `cp`
 → an `inbound` alert within three seconds.
@@ -1076,11 +1077,11 @@ the correlator follows a process and its children, not its brothers.
 | Bytes sent per process | ✅ TCP, out of `tcp_info` | ✅ TCP and UDP |
 | Upload over QUIC/HTTP/3 | ❌ no byte counter in the kernel for UDP | ✅ |
 | A connection that opens and closes between two polls | ❌ (as on the Mac) | ✅ |
-| Rename, hard link as such | ❌ (a copy still shows as read + write) | ✅ |
+| Rename / hard link as such | Rename where FAN_RENAME works / no hard-link event | ✅ |
 | Mounted CIFS/NFS share | depends on the kernel | ✅ |
 | Network cage (strict folder with enforce) | ✅ nftables + cgroup v2 | ✅ WFP |
 | Killing the sender | ❌ (nowhere, since 2026-09-09) | ❌ |
-| USB / external volume | ❌ | ✅ |
+| USB / external volume | Removable block devices and USB disks identified in sysfs | ✅ |
 
 **How a Linux process is identified, and what the learning phase does with
 it.** macOS has Apple's signature and Windows has a verified code signature;
@@ -1095,6 +1096,38 @@ its job — a changed binary is a different program — but expect a burst of
 Whether a share was covered is not a guess: the first log line after every
 start names the filesystems that took a mark (`journalctl -u deelpe`). A
 protected folder on a filesystem missing from that list is not watched.
+
+### Linux moves and removable storage
+
+The separate **FAN_RENAME** sensor probes the running kernel and filesystems
+by requesting real marks. Check `deelpe status`, dashboard sensor health
+and the `FAN_RENAME active on` line in `/var/lib/deelpe/agent.log`.
+If no marks succeed the sensor reports unavailable and the other sensors
+keep running. A green sensor means at least one filesystem accepted a mark.
+[Linux added FAN_RENAME in 5.17 and backported it to some older kernels](https://man7.org/linux/man-pages/man2/fanotify_mark.2.html).
+
+A same-filesystem file move out of a protected tree reports both names.
+The agent leaves the moved file in place even under a delete rule.
+Both parents must be resolvable by file handle. Unsupported mounts, stale
+parents, non-UTF-8 names, hidden targets and queue overflow can lose events.
+Bind aliases can change which path is reported. A directory move does not
+generate a list of the files below it. A cross-filesystem move is a copy
+and removal, so normal copy detection and policy can apply.
+
+Linux checks mountinfo and sysfs at startup and every 30 seconds. A disk
+or partition with removable media or USB ancestry generates a volume
+destination (`Target::Volume`) when a reader writes there, even under a
+different filename. Device mapper, network shares and mounts outside the
+service namespace may hide the device. Events can be missed before a new
+mount is marked or misclassified briefly after removal.
+
+On the three ARM64 VMs above, `scripts/test-linux-moves.sh` verified a
+denied move alert and an intact target on each tested kernel, including
+the 5.14 and 5.15 builds. On Ubuntu 24.04 we also passed a mounted
+`scsi_debug` removable disk to the script and verified the volume field
+with a renamed copy. Physical USB hardware remains unverified.
+
+[Feasibility of earlier enforcement](LINUX-PREVENTION.md)
 
 ### Linux copy actions
 
@@ -1135,8 +1168,13 @@ ordinary permissions, owner and mtime. Special mode bits, ACLs and extended
 attributes are not restored. Review retained and incomplete entries as root.
 **Delete** has no recovery command. Neither action prevents the initial copy.
 
-On Ubuntu 22.04 ARM64, `scripts/test-linux-copy.sh` verified a real `cp`,
-the alert reason, restore, overwrite refusal, deletion and a backup exemption.
+On all three ARM64 guests, `scripts/test-linux-copy.sh` verified a real
+`cp`, the alert reason, restore, overwrite refusal, deletion, the backup
+exception and refusal to remove a copy through a bind mount. As with any
+root service, this assumes trusted administrators and a trusted kernel.
+The Linux [unlinkat interface](https://man7.org/linux/man-pages/man2/unlink.2.html)
+does not provide an atomic compare-inode-and-remove operation against a
+concurrent privileged actor.
 
 ### Network cage
 

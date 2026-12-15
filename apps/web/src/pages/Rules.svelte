@@ -286,7 +286,7 @@
               An empty list means nothing may leave at all.</div>
           </div>
           <label class="check" style="margin-top:12px"><input type="checkbox" bind:checked={editing.enforce} />
-            <span class="t"><b>Enforce</b><span>Restrict the reader’s network for a minute on Windows, Linux and Macs with the network filter enabled. Windows workstations also delete forbidden copies and can refuse Firefox uploads. Linux reports copies unless you choose an action below.</span></span></label>
+            <span class="t"><b>Enforce</b><span>Restrict the reader’s network for a minute on Windows, Linux and Macs with the network filter enabled. Windows workstations also delete forbidden copies and can refuse Firefox uploads. Linux reports copies unless you choose an action below. Removable volumes can raise alerts too. Same-filesystem moves are report-only where FAN_RENAME is available.</span></span></label>
           <div class="hint">The Linux open guard works independently of Enforce. The cage needs cgroup v2 and nftables. Both the deb and RPM install nftables. Check network cage health on the agent.
             A Mac cages only with the network filter enabled in the DLPrevent app; without it, it reports.</div>
           {#if editing.enforce && editing.linux_copy}

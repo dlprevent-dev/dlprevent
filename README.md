@@ -188,7 +188,9 @@ can judge, and it stays the operator's responsibility.
   the allow list.
 - **USB sticks and network drives.** A program that read from the folder
   writes or copies to an external or mounted volume. One warning per program
-  and volume, with the file count.
+  and volume, with the file count. Linux recognises removable block devices
+  and USB ancestry in sysfs. [Same-filesystem moves](docs/INSTALL.md#linux-moves-and-removable-storage)
+  need runtime support for `FAN_RENAME`.
 - **Strict folders ("block all").** A folder distributed by the central
   server can be declared off-limits: nothing may leave it except to
   explicitly allowed destinations (IP or network, optional port). Browser
@@ -366,9 +368,9 @@ customers reach support at support@dlprevent.ch.
 - **Windows kernel driver for customers.** A minifilter is the only way to
   refuse a copy *before* it happens. The lab version is removed; a shippable
   one needs an EV certificate and Microsoft attestation signing.
-- **Linux, the rest of it.** Read-then-send detection and the network cage
-  of strict folders are in. Still missing: uploads over QUIC — the kernel
-  keeps no byte counter for UDP — and external volumes.
+- **Linux.** QUIC uploads still lack per-process byte accounting. See
+  [copy and move prevention](docs/LINUX-PREVENTION.md) for the feasibility
+  of enforcing a decision before a write or rename.
 - **Cloud hosting on request.** A hosted central server per customer,
   operated by us. Ask via info@dlprevent.ch.
 - **Finer-grained access control.** Today an account is either administrator

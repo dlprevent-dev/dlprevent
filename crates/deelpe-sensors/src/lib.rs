@@ -93,7 +93,7 @@ pub fn set_guarded(guards: &[deelpe_core::config::Guard]) {
 
 /// Events that were lost because the engine could not keep up. Goes to the
 /// central server as sensor status: silent loss is worse than a red line.
-/// Only Windows counts them; 0 everywhere else.
+/// Windows and Linux count dropped events.
 pub fn dropped_events() -> u64 {
     filter::dropped()
 }
@@ -119,6 +119,10 @@ pub fn platform_sensors() -> Vec<SensorSpec> {
             SensorSpec {
                 name: "fanotify",
                 make: |_| Box::new(linux::fanotify::Fanotify),
+            },
+            SensorSpec {
+                name: "FAN_RENAME",
+                make: |_| Box::new(linux::rename::Renames),
             },
             SensorSpec {
                 name: "procnet",

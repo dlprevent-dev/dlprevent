@@ -12,17 +12,9 @@
 //! folder — plus whatever a process writes that has just read from one,
 //! because that write *is* the copy (see [`crate::filter`]).
 //!
-//! What this sensor cannot do, and Windows can:
-//!
-//! * **Rename, hard link and copy as such.** fanotify reports them only
-//!   with `FAN_REPORT_FID` (kernel ≥ 5.17 for `FAN_RENAME`), and that
-//!   delivers file handles instead of descriptors — a second resolution
-//!   path through `open_by_handle_at`. A copy still shows up as read on the
-//!   source plus write on the target, which is what the correlator works
-//!   with.
-//! * **Network filesystems.** Whether a CIFS or NFS mount takes a mark
-//!   depends on the kernel; the mount loop therefore ignores what fails and
-//!   logs what worked, so the field can see it instead of guessing.
+//! A separate group in `rename` handles FAN_RENAME. Hard links still
+//! rely on inode correlation. CIFS and NFS coverage depends on which
+//! filesystems accept marks. The startup log lists those that did.
 
 use crate::filter::{wanted, TaintTable};
 use crate::Sensor;
@@ -42,7 +34,7 @@ use tokio::sync::mpsc;
 /// A filesystem can appear while the service runs — a USB stick, a share
 /// mounted later. Marking is idempotent, so the cheapest way to catch it is
 /// to walk the mount table again now and then.
-const MARK_RESCAN: Duration = Duration::from_secs(30);
+pub(super) const MARK_RESCAN: Duration = Duration::from_secs(30);
 
 /// Upper bound of the binary → hash table.
 const MAX_HASHES: usize = 1_024;
@@ -83,6 +75,8 @@ impl Sensor for Fanotify {
 
     async fn run(self: Box<Self>, tx: mpsc::Sender<Event>) -> Result<()> {
         let fan = init()?;
+        let mut volumes = super::volumes::Volumes::default();
+        volumes.scan(&tx).await;
         let marked = mark_all(fan.as_raw_fd(), &mount_table()?);
         if marked.is_empty() {
             bail!("fanotify: the mount table was read, but not one of its filesystems accepted a mark (the service needs root)");
@@ -107,6 +101,7 @@ impl Sensor for Fanotify {
                     // ending the sensor over: what is already marked keeps
                     // delivering.
                     let Ok(table) = mount_table() else { continue };
+                    volumes.scan(&tx).await;
                     let now = mark_all(afd.get_ref().as_raw_fd(), &table);
                     for m in now.iter().filter(|m| !marked.contains(m)) {
                         tracing::info!("fanotify: filesystem {m} newly marked");
@@ -180,7 +175,7 @@ fn init() -> Result<OwnedFd> {
 /// The mount table. Its own step, so that "could not be read at all" and
 /// "not one filesystem accepted a mark" stay two different messages — they
 /// send whoever is standing at the machine in two different directions.
-fn mount_table() -> Result<String> {
+pub(super) fn mount_table() -> Result<String> {
     std::fs::read_to_string("/proc/mounts").context("read /proc/mounts")
 }
 
@@ -252,7 +247,7 @@ pub fn mount_points(table: &str) -> Vec<String> {
 /// would turn each of them into its own character. The mark would then be
 /// set on a path that does not exist — and the folder would go unwatched
 /// without anyone noticing.
-fn unescape(s: &str) -> String {
+pub(super) fn unescape(s: &str) -> String {
     let mut out: Vec<u8> = Vec::with_capacity(s.len());
     let b = s.as_bytes();
     let mut i = 0;
@@ -273,7 +268,7 @@ fn unescape(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn read_events(fan: RawFd, buf: &mut [u8]) -> std::io::Result<usize> {
+pub(super) fn read_events(fan: RawFd, buf: &mut [u8]) -> std::io::Result<usize> {
     let n = unsafe { libc::read(fan, buf.as_mut_ptr().cast(), buf.len()) };
     if n < 0 {
         return Err(std::io::Error::last_os_error());
