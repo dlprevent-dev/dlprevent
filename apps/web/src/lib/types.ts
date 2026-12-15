@@ -12,6 +12,7 @@ export interface Alert {
 export interface Rule {
   id: string; name: string; path: string; scope: 'all' | 'agent' | 'source'; agent_id: string | null; source_id: string | null;
   allowed_groups: string[]; lockdown: boolean; strict: boolean; allow_destinations: string[]; enforce: boolean;
+  linux_guard: string[] | null;
   linux_copy: { action: 'report' | 'quarantine' | 'delete'; exempt_processes: string[] };
   hard_max_files: number; window_secs: number; ad_lock: boolean; enabled: boolean;
   created_at: string; updated_at: string;

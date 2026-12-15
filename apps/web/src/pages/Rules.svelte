@@ -18,6 +18,9 @@
   /// Allowed destinations as text, one line per entry: a list is typed the
   /// way it is read, and the server checks every line separately.
   let allowText = $state('');
+  let guardEnabled = $state(false);
+  let guardText = $state('');
+  const guardProcesses = $derived(guardText.split('\n').map(p => p.trim()).filter(Boolean));
   let copyExempt = $state('');
   /// The form only. The error from loading lives in `res.error`.
   let error = $state('');
@@ -69,6 +72,8 @@
 
   function edit(r?: Rule) {
     editing = r ? { ...r } : { name: '', path: '', scope: 'all', agent_id: null, source_id: null, allowed_groups: [], lockdown: false, strict: false, allow_destinations: [], enforce: false, hard_max_files: 100, window_secs: 60, ad_lock: false, enabled: true };
+    guardEnabled = r?.linux_guard != null;
+    guardText = (r?.linux_guard ?? []).join('\n');
     editing.linux_copy = { action: 'report', exempt_processes: [], ...r?.linux_copy };
     copyExempt = editing.linux_copy.exempt_processes.join('\n');
     editing.allowed_groups ??= [];
@@ -129,6 +134,7 @@
     if (!editing) return;
     const body = {
       ...editing,
+      linux_guard: guardEnabled ? guardProcesses : null,
       linux_copy: { action: editing.linux_copy?.action ?? 'report', exempt_processes: copyExempt.split('\n').map(p => p.trim()).filter(Boolean) },
       allowed_groups: editing.allowed_groups ?? [],
       allow_destinations: allowText.split(/[\n,;]+/).map((d) => d.trim()).filter(Boolean),
@@ -194,9 +200,10 @@
             <td class="num nowrap">{r.hard_max_files} files<div class="cell-2">in {r.window_secs} s</div></td>
             <td>
               {#if r.strict}<span class="badge bad"><Icon name="lock" size={11} /> Strict{r.enforce ? ' + enforce' : ''}</span>{/if}
+              {#if r.linux_guard != null}<span class="badge warn">Linux open guard{r.linux_guard.length ? '' : ' · all programs'}</span>{/if}
               {#if r.lockdown}<span class="badge warn"><Icon name="lock" size={11} /> Lockdown</span>{/if}
               {#if r.ad_lock}<span class="badge warn">AD lock</span>{/if}
-              {#if !r.lockdown && !r.ad_lock && !r.strict}<span class="muted">–</span>{/if}
+              {#if !r.lockdown && !r.ad_lock && !r.strict && r.linux_guard == null}<span class="muted">–</span>{/if}
               {#if r.allowed_groups.length}<div class="cell-2">allowed: {r.allowed_groups.join(', ')}</div>{/if}
             </td>
             <td>{#if r.enabled}<span class="badge ok"><span class="dot"></span> on</span>{:else}<span class="badge">off</span>{/if}</td>
@@ -280,7 +287,7 @@
           </div>
           <label class="check" style="margin-top:12px"><input type="checkbox" bind:checked={editing.enforce} />
             <span class="t"><b>Enforce</b><span>Restrict the reader’s network for a minute on Windows, Linux and Macs with the network filter enabled. Windows workstations also delete forbidden copies and can refuse Firefox uploads. Linux reports copies unless you choose an action below.</span></span></label>
-          <div class="hint">Linux needs cgroup v2 and nftables. Both the deb and RPM install nftables. Check network cage health on the agent.
+          <div class="hint">The Linux open guard works independently of Enforce. The cage needs cgroup v2 and nftables. Both the deb and RPM install nftables. Check network cage health on the agent.
             A Mac cages only with the network filter enabled in the DLPrevent app; without it, it reports.</div>
           {#if editing.enforce && editing.linux_copy}
             <div class="field" style="margin-top:12px">
@@ -298,6 +305,22 @@
               {/if}
             </div>
           {/if}
+        {/if}
+      </fieldset>
+
+      <fieldset class="fset">
+        <legend>Linux open guard</legend>
+        <label class="check"><input type="checkbox" bind:checked={guardEnabled} />
+          <span class="t"><b>Refuse opens before the first byte</b><span>Use an absolute Linux folder path. Local guards also apply. Older agents ignore this setting.</span></span></label>
+        {#if guardEnabled}
+          <div class="field" style="margin-top:12px">
+            <label for="guard-processes">Blocked command-line fragments</label>
+            <textarea id="guard-processes" class="mono" rows="3" bind:value={guardText} placeholder="/usr/local/lib/hermes-agent/"></textarea>
+            <div class="hint">One per line. Matches the reader or its ancestors. Any matching guard can refuse an open.</div>
+            {#if !guardProcesses.length}
+              <strong class="error" role="alert">An empty process list refuses every program except the agent itself.</strong>
+            {/if}
+          </div>
         {/if}
       </fieldset>
 

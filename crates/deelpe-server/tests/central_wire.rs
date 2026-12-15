@@ -206,6 +206,7 @@ fn config_wire_format() {
             strict: true,
             enforce: true,
             linux_copy: Default::default(),
+            linux_guard: None,
             hard_max_files: 100,
             window_secs: 60,
             ad_lock: false,
@@ -269,6 +270,20 @@ fn config_wire_format() {
     // allowlist, no intervention.
     assert!(!r.strict && !r.enforce && r.allow_destinations.is_empty());
     assert!(r.linux_copy.is_default());
+    assert_eq!(r.linux_guard, None);
+    let mut guarded = r.clone();
+    guarded.linux_guard = Some(vec![]);
+    guarded.linux_copy.action = deelpe_core::config::CopyAction::Quarantine;
+    let wire = serde_json::to_value(&guarded).unwrap();
+    assert_eq!(wire["linux_guard"], serde_json::json!([]));
+    #[derive(serde::Deserialize)]
+    struct OldRule {
+        path: String,
+        enabled: bool,
+    }
+    let old: OldRule = serde_json::from_value(wire.clone()).unwrap();
+    assert!(old.enabled && old.path == guarded.path);
+    assert_eq!(serde_json::from_value::<Rule>(wire).unwrap(), guarded);
     for (v, s) in [
         (AccessVerdict::Ok, r#"{"kind":"ok"}"#),
         (AccessVerdict::Learning, r#"{"kind":"learning"}"#),

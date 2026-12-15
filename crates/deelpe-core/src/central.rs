@@ -401,6 +401,9 @@ pub struct Rule {
     pub enforce: bool,
     #[serde(default, skip_serializing_if = "crate::config::LinuxCopy::is_default")]
     pub linux_copy: crate::config::LinuxCopy,
+    /// None disables the Linux open guard. Some([]) denies every program.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linux_guard: Option<Vec<String>>,
     pub hard_max_files: u32,
     pub window_secs: u32,
     #[serde(default)]

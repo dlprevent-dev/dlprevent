@@ -641,6 +641,7 @@ mod tests {
             allow_destinations: vec![],
             enforce: true,
             linux_copy: sqlx::types::Json(Default::default()),
+            linux_guard: None,
             hard_max_files: 100,
             window_secs: 60,
             ad_lock: false,

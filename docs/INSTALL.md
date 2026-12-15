@@ -1196,12 +1196,28 @@ guard refused is `denied`. Repeats of the same rules count up in one row for
 A guarded folder is refused before the first byte: the kernel holds every
 open in it until the service answers (fanotify permission events), and `cat`
 gets `Operation not permitted`. For what an agent must never read, not for a share
-people work in. Local only for now, in `/etc/deelpe/config.json`, then restart
-the service:
+people work in. In **Rules**, choose an absolute path and enable **Linux
+open guard**. Enter one command-line fragment per line. **An empty process
+list refuses every program except the agent.** This works independently
+of Strict and Enforce. Allow a report interval and up to 30 seconds for
+new directory marks. Pre-field agents ignore the guard and still watch
+the folder. Upgrade agents before relying on the refusal.
+
+The agent caches dashboard entries under `central_guarded` and keeps
+local entries under `guarded`. A refusal by any matching guard wins,
+including duplicate and nested paths. Disabling or removing a central
+rule only removes its own restriction. A temporary outage keeps the last
+policy. Removing enrollment releases central entries. Local edits go in
+`/etc/deelpe/config.json` and require a service restart:
 
 ```json
 "guarded": [{ "path": "/root/.ssh", "processes": ["/usr/local/lib/hermes-agent/"] }]
 ```
+
+On Ubuntu 24.04 ARM64 we saved an empty-list guard in the dashboard and
+verified that `cat` failed. Disabling it restored access while a local
+guard kept refusing opens. The pre-change agent accepted the new rule
+and continued reporting. On upgrade the same generation was fetched again.
 
 Which folders are worth it on an agent host: [HERMES.md](HERMES.md#guarded-folders).
 

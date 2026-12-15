@@ -298,6 +298,7 @@ pub struct RuleRow {
     pub strict: bool,
     pub allow_destinations: Vec<String>,
     pub enforce: bool,
+    pub linux_guard: Option<Vec<String>>,
     pub linux_copy: sqlx::types::Json<deelpe_core::config::LinuxCopy>,
     pub hard_max_files: i32,
     pub window_secs: i32,
@@ -318,6 +319,7 @@ impl RuleRow {
             allow_destinations: self.allow_destinations.clone(),
             strict: self.strict,
             enforce: self.enforce,
+            linux_guard: self.linux_guard.clone(),
             linux_copy: self.linux_copy.0.clone(),
             hard_max_files: self.hard_max_files.max(1) as u32,
             window_secs: self.window_secs.max(1) as u32,
@@ -328,7 +330,7 @@ impl RuleRow {
 }
 
 pub const RULE_COLS: &str =
-    "id, name, path, scope, agent_id, source_id, allowed_groups, lockdown, strict, allow_destinations, enforce, hard_max_files, window_secs, ad_lock, enabled, linux_copy, created_at, updated_at";
+    "id, name, path, scope, agent_id, source_id, allowed_groups, lockdown, strict, allow_destinations, enforce, hard_max_files, window_secs, ad_lock, enabled, linux_copy, linux_guard, created_at, updated_at";
 
 pub async fn all_rules(pool: &PgPool) -> Result<Vec<RuleRow>> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(

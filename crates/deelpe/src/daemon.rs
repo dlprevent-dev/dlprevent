@@ -385,6 +385,9 @@ async fn central_loop(
     // session needs rebuilding.
     let mut session: Option<(String, Session)> = None;
     let mut cstate = CentralState::load();
+    if cfg!(target_os = "linux") && !cstate.linux_policy_loaded {
+        cstate.generation = 0;
+    }
     // Counts the update attempts per checksum; see `deelpe_core::update::Updater`.
     let mut updater = deelpe_core::update::Updater::default();
     loop {
@@ -702,6 +705,7 @@ async fn release_central_config(st: &Mutex<State>, cstate: &mut deelpe::central:
         update_config(&mut s, |c| {
             c.watched.retain(|p| !managed.contains(p));
             c.strict.clear();
+            c.central_guarded.clear();
         })
     };
     match res {
@@ -764,6 +768,18 @@ async fn apply_central_config(
             }
         }
         c.strict = strict.clone();
+        #[cfg(target_os = "linux")]
+        {
+            c.central_guarded = mine
+                .iter()
+                .filter_map(|r| {
+                    Some(deelpe_core::config::Guard {
+                        path: r.path.clone().into(),
+                        processes: r.linux_guard.clone()?,
+                    })
+                })
+                .collect();
+        }
         // Like the strict folders: the list comes entirely from the
         // central server. Leaving it standing here would keep a process
         // allowed after the dashboard took it off the list.
@@ -787,6 +803,7 @@ async fn apply_central_config(
             ));
             cstate.managed = wanted;
             cstate.generation = cfg.generation;
+            cstate.linux_policy_loaded = cfg!(target_os = "linux");
         }
         Err(e) => {
             tracing::error!("central: configuration not applied: {e:#}");
@@ -1125,7 +1142,7 @@ fn arm_sensors(cfg: &Config) {
         paths: &paths,
         taint_ttl: cfg.sensor_taint_ttl(),
     });
-    deelpe_sensors::set_guarded(&cfg.guarded);
+    deelpe_sensors::set_guarded(&cfg.guards().cloned().collect::<Vec<_>>());
 }
 
 /// Tighten an existing file to 0600 (older versions wrote 0644).

@@ -102,7 +102,7 @@ fn outside(cfg: &Config, path: &Path) -> Result<()> {
         .watched
         .iter()
         .chain(cfg.strict.iter().map(|r| &r.path))
-        .chain(cfg.guarded.iter().map(|r| &r.path))
+        .chain(cfg.guards().map(|r| &r.path))
     {
         let real =
             fs::canonicalize(root).with_context(|| format!("cannot verify {}", root.display()))?;

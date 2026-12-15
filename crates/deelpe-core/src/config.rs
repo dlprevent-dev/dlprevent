@@ -39,10 +39,11 @@ pub struct Config {
     /// `ignored`. Enforced in [`crate::pipeline::judge`]. Handed out by the
     /// central server.
     pub allow_processes: std::collections::BTreeSet<String>,
-    /// Folders whose files may not even be opened (Linux only). See
-    /// [`Guard`]. Kept in the local file for now; the central server does
-    /// not hand them out yet.
+    /// Locally managed open guards. Never rewritten by central policy.
     pub guarded: Vec<Guard>,
+    /// Last successfully applied dashboard guards, retained while offline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub central_guarded: Vec<Guard>,
 }
 
 /// A folder the kernel holds every open in until the service has answered
@@ -170,6 +171,7 @@ impl Default for Config {
             strict: Vec::new(),
             allow_processes: Default::default(),
             guarded: Vec::new(),
+            central_guarded: Vec::new(),
         }
     }
 }
@@ -284,11 +286,14 @@ impl Config {
             .max_by_key(|s| s.path.as_os_str().len())
     }
 
-    /// The guarded folder a file lies in, the longest one if they nest.
+    pub fn guards(&self) -> impl Iterator<Item = &Guard> {
+        self.guarded.iter().chain(&self.central_guarded)
+    }
+
+    /// Most specific label for the alert. Any matching guard may refuse.
     pub fn guard_for(&self, file: &Path) -> Option<&Guard> {
         let file = normalize(file);
-        self.guarded
-            .iter()
+        self.guards()
             .filter(|g| under(&file, &g.path))
             .max_by_key(|g| g.path.as_os_str().len())
     }

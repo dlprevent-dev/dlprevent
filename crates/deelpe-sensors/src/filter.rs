@@ -186,15 +186,18 @@ fn guard_of<'a>(list: &'a [(String, Guard)], path: &str) -> Option<&'a Guard> {
 
 /// The verdict without the global list, for the tests.
 fn refuse(list: &[(String, Guard)], path: &str, chain: impl FnOnce() -> Vec<String>) -> bool {
-    let Some(g) = guard_of(list, path) else {
-        return false;
-    };
-    g.processes.is_empty()
-        || chain().iter().any(|cmd| {
-            g.processes
-                .iter()
-                .any(|w| !w.is_empty() && cmd.contains(w.as_str()))
-        })
+    let path = deelpe_core::path::norm(path);
+    let commands = std::cell::LazyCell::new(chain);
+    // Neither a nested nor a duplicate central rule can relax a local deny.
+    list.iter().any(|(base, g)| {
+        deelpe_core::path::under_norm(&path, base)
+            && (g.processes.is_empty()
+                || commands.iter().any(|cmd| {
+                    g.processes
+                        .iter()
+                        .any(|w| !w.is_empty() && cmd.contains(w.as_str()))
+                }))
+    })
 }
 
 /// Who recently read from a protected folder.
@@ -343,6 +346,21 @@ mod tests {
         assert!(!refuse(&g, "/root/.sshx/a", || panic!(
             "not guarded, no /proc reads"
         )));
+    }
+
+    #[test]
+    fn overlapping_guards_are_additive() {
+        let mut g = guards();
+        let mut extra = g[0].clone();
+        extra.1.processes = vec!["backup".into()];
+        g.push(extra.clone());
+        extra.0.push_str("/nested");
+        g.push(extra);
+        for cmd in ["hermes", "backup"] {
+            assert!(refuse(&g, "/root/.ssh/nested/key", || vec![cmd.into()]));
+        }
+        g[0].1.processes.clear();
+        assert!(refuse(&g, "/root/.ssh/nested/key", || vec!["cat".into()]));
     }
 
     #[test]
