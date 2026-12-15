@@ -1695,6 +1695,9 @@ impl Correlator {
         if let Some(m) = &g.model {
             via.push_str(&format!(", model {m}"));
         }
+        if let Some(u) = &g.upstream {
+            via.push_str(&format!(", route {u}"));
+        }
         let (id, first_at, blocked) = (a.id, a.first_at, a.blocked > 0);
         let alert = Alert {
             id,
@@ -4541,6 +4544,7 @@ mod tests {
             direction: direction.into(),
             verdict: "block".into(),
             blocked,
+            upstream: None,
             model: Some("m".into()),
             origin: Some("web_extract".into()),
             rules: rules.iter().map(|r| r.to_string()).collect(),
@@ -4599,6 +4603,22 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(o.via.as_deref(), Some("LLM guard: 1 × prompt injection in the description of tool web_extract, rules retrieved_instruction_override, 1 refused, model m"));
+        let routed = Event::Guard(crate::event::GuardEvent {
+            at: Utc::now(),
+            direction: "output".into(),
+            verdict: "block".into(),
+            blocked: true,
+            upstream: Some("openrouter".into()),
+            model: Some("m".into()),
+            origin: None,
+            rules: vec!["agent_exfil_service".into()],
+            reason: None,
+        });
+        let r = c.ingest(&routed).unwrap();
+        assert_eq!(
+            r.via.as_deref(),
+            Some("LLM guard: 1 × the model's answer or tool call, rules agent_exfil_service, 1 refused, model m, route openrouter")
+        );
     }
 
     #[test]

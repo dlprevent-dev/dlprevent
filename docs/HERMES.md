@@ -376,8 +376,13 @@ Then, in Telegram:
 Leave the guard in flag mode until the alerts on real traffic look right,
 then `GUARD_MODE=block` in its `.env` and `docker compose up -d` — not
 `restart`, which keeps the old environment. `docker compose logs guard | grep
-'mode '` says which mode runs. What block mode refuses and what it only
-reports is listed per direction in the
+'mode '` says which mode runs. For a single-owner bot (with
+`TELEGRAM_ALLOWED_USERS` locked down), consider `GUARD_TRUST_USER=1` so pasted
+code, hashes and logs in your own messages are reported rather than refused,
+and set spending limits (`GUARD_MODELS`, `GUARD_MAX_TOKENS`, `GUARD_RATE`), a
+`tool_allowlist` in `GUARD_POLICY` and optionally the trained classifier — see
+the [guard's README](https://github.com/dlprevent-dev/dlprevent-guard#recommended-setup).
+What block mode refuses and what it only reports is listed per direction in the
 [guard's README](https://github.com/dlprevent-dev/dlprevent-guard#what-it-scans).
 
 ### In block mode
@@ -443,7 +448,7 @@ read the folder from your own SSH session.
 | `Operation not permitted` in your own shell on a guarded folder | your shell descends from a Hermes process (a tmux server Hermes started) | work in a direct SSH session; or `systemctl stop deelpe`, change, `systemctl start deelpe` |
 | `docker compose`: `no configuration file provided` / `GUARD_UPSTREAM is missing` | run outside `guard/`, or `.env` not in `guard/` | `cd dlprevent-guard/guard` |
 | Hermes: `custom rejected your API key … HTTP 403: Blocked by dlprevent-guard (…)` | not a key problem: Hermes words every 403 that way. The guard refused the request; the rules follow the colon | nothing to fix if the refusal is right; the same chat goes on with the next message |
-| `HTTP 403: Blocked by dlprevent-guard (input): cipher_payload, adversarial_suffix` on an ordinary message | a false positive: IDs, hashes or code in your own message (a pasted log with a session ID) read as leetspeak and an attack suffix | send it without the IDs; the refused message is withheld from then on, the chat goes on |
+| `HTTP 403: Blocked by dlprevent-guard (input): cipher_payload, adversarial_suffix` on an ordinary message | a false positive: IDs, hashes or code in your own message (a pasted log with a session ID) read as leetspeak and an attack suffix | send it without the IDs, or set `GUARD_TRUST_USER=1` in `guard/.env` if only you can talk to the bot; the refused message is withheld from then on, the chat goes on |
 | `GUARD_MODE=block` in `.env`, but nothing is refused | `docker compose restart` keeps the old environment | `docker compose up -d`; `docker compose logs guard \| grep 'mode '` |
 | `git pull` of the guard: `Permission denied (publickey)` | the checkout was cloned over SSH with a deploy key from when the repository was private | `git remote set-url origin https://github.com/dlprevent-dev/dlprevent-guard.git` |
 
