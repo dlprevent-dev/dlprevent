@@ -275,8 +275,8 @@
               An empty list means nothing may leave at all.</div>
           </div>
           <label class="check" style="margin-top:12px"><input type="checkbox" bind:checked={editing.enforce} />
-            <span class="t"><b>Enforce</b><span>Act, do not just report: a program that read from the folder can reach only the allowed destinations for a minute (Windows, Linux, and Macs with the network filter enabled). A Windows workstation also refuses a browser upload before the first byte and deletes a copy that left the folder.</span></span></label>
-          <div class="hint">The sending process is never stopped — that was the old behaviour and it took a user's <code>explorer.exe</code> with it on 2026-09-09.
+            <span class="t"><b>Enforce</b><span>Restrict the reader’s network for a minute on Windows, Linux and Macs with the network filter enabled. Windows workstations also delete forbidden copies and can refuse Firefox uploads. Linux reports copies.</span></span></label>
+          <div class="hint">Linux needs cgroup v2 and nftables. Check network cage health on the agent.
             A Mac cages only with the network filter enabled in the DLPrevent app; without it, it reports.</div>
         {/if}
       </fieldset>

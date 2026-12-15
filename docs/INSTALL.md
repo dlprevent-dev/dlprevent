@@ -889,6 +889,26 @@ with it and idle until there is something to read — green in `deelpe status`
 either way. What to install beside it, and how to harden the AI agent
 itself: [HERMES.md](HERMES.md).
 
+### Linux VM checks
+
+On 2026-12-15 we ran the same ARM64 agent (0.2.0, source 3328b90) in
+three Lima VMs. The Debian 12 build needed glibc 2.34 and started on all
+three. We installed the deb on Ubuntu and its binary and unit on Rocky.
+
+| Guest | Kernel | glibc | systemd start | cp alert | TCP cage | Open guard |
+|---|---|---|---|---|---|---|
+| Ubuntu 22.04.5 | 5.15.0-203-generic | 2.35 | pass | pass | pass | pass |
+| Ubuntu 24.04 | 6.8.0-147-generic | 2.39 | pass | pass | pass | pass |
+| Rocky Linux 9.9, SELinux enforcing | 5.14.0-741.22.1.el9_9 | 2.34 | pass | pass | pass | pass |
+
+Run `sudo bash scripts/test-agent-vm.sh` on a fresh, disposable VM with
+the package installed and Python 3 available. It checks that a same-name
+copy generates a denied alert and survives under a legacy rule, a local TCP
+listener becomes unreachable to the reader, and a guarded open fails.
+The script restarts the service and writes temporary test policy. These
+results cover ARM64 and Rocky as the EL9 comparison. Repeat on x86-64 and
+on Red Hat Enterprise Linux itself before claiming those platforms.
+
 ### Building the package
 
 ```bash
