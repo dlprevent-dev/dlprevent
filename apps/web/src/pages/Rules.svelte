@@ -18,6 +18,7 @@
   /// Allowed destinations as text, one line per entry: a list is typed the
   /// way it is read, and the server checks every line separately.
   let allowText = $state('');
+  let copyExempt = $state('');
   /// The form only. The error from loading lives in `res.error`.
   let error = $state('');
   let q = $state('');
@@ -68,6 +69,8 @@
 
   function edit(r?: Rule) {
     editing = r ? { ...r } : { name: '', path: '', scope: 'all', agent_id: null, source_id: null, allowed_groups: [], lockdown: false, strict: false, allow_destinations: [], enforce: false, hard_max_files: 100, window_secs: 60, ad_lock: false, enabled: true };
+    editing.linux_copy = { action: 'report', exempt_processes: [], ...r?.linux_copy };
+    copyExempt = editing.linux_copy.exempt_processes.join('\n');
     editing.allowed_groups ??= [];
     editing.allow_destinations ??= [];
     allowText = (editing.allow_destinations ?? []).join('\n');
@@ -126,6 +129,7 @@
     if (!editing) return;
     const body = {
       ...editing,
+      linux_copy: { action: editing.linux_copy?.action ?? 'report', exempt_processes: copyExempt.split('\n').map(p => p.trim()).filter(Boolean) },
       allowed_groups: editing.allowed_groups ?? [],
       allow_destinations: allowText.split(/[\n,;]+/).map((d) => d.trim()).filter(Boolean),
     };
@@ -275,9 +279,25 @@
               An empty list means nothing may leave at all.</div>
           </div>
           <label class="check" style="margin-top:12px"><input type="checkbox" bind:checked={editing.enforce} />
-            <span class="t"><b>Enforce</b><span>Restrict the reader’s network for a minute on Windows, Linux and Macs with the network filter enabled. Windows workstations also delete forbidden copies and can refuse Firefox uploads. Linux reports copies.</span></span></label>
+            <span class="t"><b>Enforce</b><span>Restrict the reader’s network for a minute on Windows, Linux and Macs with the network filter enabled. Windows workstations also delete forbidden copies and can refuse Firefox uploads. Linux reports copies unless you choose an action below.</span></span></label>
           <div class="hint">Linux needs cgroup v2 and nftables. Both the deb and RPM install nftables. Check network cage health on the agent.
             A Mac cages only with the network filter enabled in the DLPrevent app; without it, it reports.</div>
+          {#if editing.enforce && editing.linux_copy}
+            <div class="field" style="margin-top:12px">
+              <label for="copy-action">Linux copies after the write</label>
+              <select id="copy-action" bind:value={editing.linux_copy.action}>
+                <option value="report">Report only</option>
+                <option value="quarantine">Quarantine</option>
+                <option value="delete">Delete permanently</option>
+              </select>
+              {#if editing.linux_copy.action !== 'report'}
+                <div class="hint">Only eligible copies in administrator-controlled directories can be removed. Backup tools can trigger this action too.</div>
+                <label for="backup-exempt">Exempt executables from Linux copy removal</label>
+                <textarea id="backup-exempt" rows="2" class="mono" bind:value={copyExempt} placeholder="/usr/bin/rsync"></textarea>
+                <div class="hint">One absolute executable path per line. Alerts and the network cage still apply.</div>
+              {/if}
+            </div>
+          {/if}
         {/if}
       </fieldset>
 

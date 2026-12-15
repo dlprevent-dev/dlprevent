@@ -199,7 +199,10 @@ can judge, and it stays the operator's responsibility.
   folder.
 - **Copying out of a strict folder is forbidden as well** — to local disk,
   a USB stick or a network drive. On a Windows workstation the agent removes
-  the copy again when "Enforce" is set; the Mac only reports it.
+  the copy again when "Enforce" is set. The Mac only reports it.
+  Linux defaults to reporting, including on upgrade. Strict rules with
+  **Enforce** can [quarantine or delete eligible copies](docs/INSTALL.md#linux-copy-actions)
+  in administrator-controlled directories after the write.
 - **AI agents (Linux).** Every tool call of a Hermes agent — tool, command,
   and the Telegram user who asked — goes into the agent's log, and an alert
   about one of its processes names the session and call behind it. A

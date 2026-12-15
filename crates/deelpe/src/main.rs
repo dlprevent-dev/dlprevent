@@ -3,6 +3,8 @@
 
 mod cage;
 mod daemon;
+#[cfg(target_os = "linux")]
+mod linux_copy;
 mod ui;
 
 use deelpe::{export, ipc};
@@ -27,6 +29,9 @@ struct Cli {
 enum Cmd {
     /// Start the root service (LaunchDaemon / systemd).
     Daemon,
+    /// Restore a quarantined Linux copy without overwriting an existing file (root).
+    #[cfg(target_os = "linux")]
+    Restore { entry: String },
     /// Manage protected folders.
     Watch {
         #[command(subcommand)]
@@ -130,6 +135,8 @@ async fn main() -> Result<()> {
     deelpe_core::agentlog::init(file, true);
     match cli.cmd {
         Cmd::Daemon => daemon::run().await,
+        #[cfg(target_os = "linux")]
+        Cmd::Restore { entry } => linux_copy::restore(&entry),
         Cmd::Watch { cmd } => match cmd {
             WatchCmd::Add { path } => ipc::client(ipc::Request::WatchAdd(canon(path)?))
                 .await

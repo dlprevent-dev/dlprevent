@@ -1,0 +1,1 @@
+ALTER TABLE rules ADD COLUMN linux_copy JSONB NOT NULL DEFAULT '{}';

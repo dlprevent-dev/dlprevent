@@ -62,6 +62,32 @@ pub struct Guard {
     pub processes: Vec<String>,
 }
 
+/// Linux only. Old rules without an explicit action never remove files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinuxCopy {
+    #[serde(default)]
+    pub action: CopyAction,
+    /// Exact executable paths. A missing process identity cannot disprove an exemption.
+    #[serde(default)]
+    pub exempt_processes: Vec<String>,
+}
+
+impl LinuxCopy {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CopyAction {
+    #[default]
+    Report,
+    Quarantine,
+    Delete,
+}
+
 /// A folder out of which nothing may go outside, except to the
 /// destinations in `allow`. A process that has read from it triggers an
 /// immediate alert with verdict `denied` for every other destination —
@@ -89,6 +115,8 @@ pub struct Strict {
     /// reported after the fact), and a copy that left the folder is deleted
     /// again ([`crate::enforce::Action::DeleteCopy`]). See ADR 0002.
     pub enforce: bool,
+    #[serde(default, skip_serializing_if = "LinuxCopy::is_default")]
+    pub linux_copy: LinuxCopy,
 }
 
 /// Indexer, backup, cloud sync and virus scanner read everything and send
@@ -389,6 +417,7 @@ pub fn add_path_aliases(cfg: &mut Config, alias: impl Fn(&Path) -> Option<PathBu
                 path: a,
                 allow: s.allow.clone(),
                 enforce: s.enforce,
+                linux_copy: s.linux_copy.clone(),
             });
         }
     }
@@ -532,11 +561,13 @@ mod tests {
                     path: "/srv/GL".into(),
                     allow: vec!["10.0.0.1".into()],
                     enforce: false,
+                    linux_copy: Default::default(),
                 },
                 Strict {
                     path: "/srv/GL/Vertraege".into(),
                     allow: vec![],
                     enforce: true,
+                    linux_copy: Default::default(),
                 },
             ],
             ..Default::default()
@@ -564,11 +595,13 @@ mod tests {
                     path: "/srv/GL".into(),
                     allow: vec!["10.0.0.5".into()],
                     enforce: false,
+                    linux_copy: Default::default(),
                 },
                 Strict {
                     path: "/srv/HR".into(),
                     allow: vec![],
                     enforce: true,
+                    linux_copy: Default::default(),
                 },
             ],
             ..Default::default()
@@ -676,6 +709,7 @@ mod path_tests {
                 path: r"C:\Freigaben\GL".into(),
                 allow: vec!["10.0.0.5".into()],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             ..Default::default()
         };
@@ -751,6 +785,7 @@ mod path_tests {
                 path: "/srv/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             ..Default::default()
         };

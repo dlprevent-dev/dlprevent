@@ -274,7 +274,12 @@ pub async fn run() -> Result<()> {
             else {
                 continue;
             };
-            deelpe_core::pipeline::enforce(s.corr.config(), &mut judged, &MacEnforcer);
+            let cfg = s.corr.config();
+            #[cfg(target_os = "linux")]
+            let adapter = crate::linux_copy::LinuxEnforcer { cfg, event: &ev };
+            #[cfg(not(target_os = "linux"))]
+            let adapter = MacEnforcer;
+            deelpe_core::pipeline::enforce(cfg, &mut judged, &adapter);
             let a = judged.into_alert();
             // On failure it stays in memory (AlertLog), only the disk copy
             // is missing.
@@ -746,6 +751,7 @@ async fn apply_central_config(
             path: std::path::PathBuf::from(&r.path),
             allow: r.allow_destinations.clone(),
             enforce: r.enforce,
+            linux_copy: r.linux_copy.clone(),
         })
         .collect();
     let old = std::mem::take(&mut cstate.managed);
@@ -837,16 +843,15 @@ fn fresh_touches(corr: &mut Correlator) -> Vec<(u32, String, Vec<String>, bool)>
 
 /// What this service can do about a forbidden exfiltration.
 ///
-/// An adapter on the seam that `deelpe_core::pipeline` opens up; the second
-/// one sits in the Windows workstation agent and can additionally remove
-/// the copy.
+/// macOS keeps reporting through the existing adapter.
+#[cfg(not(target_os = "linux"))]
 struct MacEnforcer;
 
+#[cfg(not(target_os = "linux"))]
 impl deelpe_core::pipeline::Enforcer for MacEnforcer {
     fn delete_copy(&self, _a: &deelpe_core::correlate::Alert) -> String {
         // A copy out of a strict folder is forbidden too, but the process
         // doing the copying is the Finder: killing it helps nobody.
-        // Removing the copy only exists on the Windows workstation so far.
         "copy NOT deleted: only Windows endpoints can do that".into()
     }
 }
@@ -1113,6 +1118,7 @@ fn arm_sensors(cfg: &Config) {
     let paths: Vec<String> = cfg
         .watched
         .iter()
+        .chain(cfg.strict.iter().map(|s| &s.path))
         .map(|p| p.display().to_string())
         .collect();
     deelpe_sensors::set_watched(deelpe_sensors::Watch::Folders {

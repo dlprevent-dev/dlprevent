@@ -1870,6 +1870,7 @@ mod tests {
 
     fn open(p: ProcessRef, path: &str, at: DateTime<Utc>) -> Event {
         Event::File(FileEvent {
+            closed_file: None,
             at,
             process: p,
             path: path.into(),
@@ -1889,6 +1890,7 @@ mod tests {
         at: DateTime<Utc>,
     ) -> Event {
         Event::File(FileEvent {
+            closed_file: None,
             at,
             process: p,
             path: path.into(),
@@ -1938,6 +1940,7 @@ mod tests {
         at: DateTime<Utc>,
     ) -> Event {
         Event::File(FileEvent {
+            closed_file: None,
             at,
             process: p,
             path: path.into(),
@@ -1964,6 +1967,7 @@ mod tests {
         let mut c = Correlator::new(cfg());
         let now = Utc::now();
         let ln = Event::File(FileEvent {
+            closed_file: None,
             at: now,
             process: proc_named(5, Some(1), "/bin/ln", "com.apple.ln"),
             path: "/Users/me/Steuern/a.pdf".into(),
@@ -2045,6 +2049,7 @@ mod tests {
         let now = Utc::now();
         let cp = |i: u64, dir: &str, at| {
             Event::File(FileEvent {
+                closed_file: None,
                 at,
                 process: proc_named(5, Some(1), "/bin/cp", "com.apple.cp"),
                 path: format!("/Users/me/Steuern/{i}.pdf").into(),
@@ -2079,6 +2084,7 @@ mod tests {
         assert_eq!(n.files, vec![PathBuf::from("/Users/me/Steuern/1.pdf")]);
         // Inside the folder, and a copy of a copy: silent.
         let inside = Event::File(FileEvent {
+            closed_file: None,
             at: now,
             process: proc_named(5, Some(1), "/bin/cp", "com.apple.cp"),
             path: "/Users/me/Steuern/1.pdf".into(),
@@ -2090,6 +2096,7 @@ mod tests {
         });
         assert!(c.ingest(&inside).is_none());
         let second_hop = Event::File(FileEvent {
+            closed_file: None,
             at: now,
             process: proc_named(5, Some(1), "/bin/cp", "com.apple.cp"),
             path: "/Users/me/Desktop/1.pdf".into(),
@@ -2105,6 +2112,7 @@ mod tests {
         );
         // A rename out counts as well.
         let mv = Event::File(FileEvent {
+            closed_file: None,
             at: now,
             process: proc_named(7, Some(1), "/bin/mv", "com.apple.mv"),
             path: "/Users/me/Steuern/3.pdf".into(),
@@ -2124,6 +2132,7 @@ mod tests {
             "/Users/me/Library/Caches/3.pdf",
         ] {
             let trash = Event::File(FileEvent {
+                closed_file: None,
                 at: now,
                 process: proc_named(
                     8,
@@ -2188,6 +2197,7 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             ..cfg()
         };
@@ -2223,6 +2233,7 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             ..cfg()
         };
@@ -2262,6 +2273,7 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             ..cfg()
         };
@@ -2309,6 +2321,7 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             ..cfg()
         };
@@ -2355,6 +2368,7 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             ..cfg()
         };
@@ -2401,6 +2415,7 @@ mod tests {
                 path: r"\\FS-01\GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             ..cfg()
         };
@@ -2424,6 +2439,7 @@ mod tests {
                 path: r"C:\Freigaben\GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             ..cfg
         };
@@ -2446,6 +2462,7 @@ mod tests {
                 // Generously allowed — for the network. Not for the disk.
                 allow: vec!["0.0.0.0/0".into(), "10.0.0.5:443".into()],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             ..cfg()
         };
@@ -2484,6 +2501,7 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             ..cfg()
         };
@@ -2654,6 +2672,7 @@ mod tests {
         let now = Utc::now();
         let cp = |i: u64, at| {
             Event::File(FileEvent {
+                closed_file: None,
                 at,
                 process: proc_named(5, Some(1), "/bin/cp", "com.apple.cp"),
                 path: format!("/Users/me/Steuern/{i}.pdf").into(),
@@ -2687,6 +2706,7 @@ mod tests {
         assert_eq!(c.derived_count(), 0, "USB-Ziel ist kein abgeleiteter Pfad");
         // A different volume: its own alert. Snapshots are not a target.
         let other = Event::File(FileEvent {
+            closed_file: None,
             at: now,
             process: proc_named(5, Some(1), "/bin/cp", "com.apple.cp"),
             path: "/Users/me/Steuern/1.pdf".into(),
@@ -2911,6 +2931,7 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec!["10.0.0.5:443".into()],
                 enforce: false,
+                linux_copy: Default::default(),
             }],
             ..cfg()
         };
@@ -2962,6 +2983,7 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             ..cfg()
         };
@@ -3011,6 +3033,7 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             ..cfg()
         };
@@ -3046,6 +3069,7 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             ..cfg()
         };
@@ -3079,6 +3103,7 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: false,
+                linux_copy: Default::default(),
             }],
             ..cfg()
         };
@@ -3135,6 +3160,7 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             ..cfg()
         };
@@ -3179,6 +3205,7 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             ..cfg()
         };
@@ -4258,6 +4285,7 @@ mod tests {
                 path: r"\\fs-01\GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
             }],
             min_bytes_out: 1000,
             ..Default::default()
@@ -4348,6 +4376,7 @@ mod tests {
 
     fn exec(p: ProcessRef, bin: &str, argv: &str, at: DateTime<Utc>) -> Event {
         Event::File(FileEvent {
+            closed_file: None,
             at,
             process: p,
             path: bin.into(),
@@ -4551,6 +4580,7 @@ mod tests {
 
     fn blocked(p: ProcessRef, path: &str, at: DateTime<Utc>) -> Event {
         Event::Blocked(FileEvent {
+            closed_file: None,
             at,
             process: p,
             path: path.into(),

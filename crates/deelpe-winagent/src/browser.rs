@@ -1227,6 +1227,7 @@ mod tests {
                 path: r"\\srv\GL".into(),
                 allow,
                 enforce,
+                linux_copy: Default::default(),
             }],
             ..Default::default()
         }

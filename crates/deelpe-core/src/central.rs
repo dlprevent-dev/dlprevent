@@ -399,6 +399,8 @@ pub struct Rule {
     /// workstation). See [`crate::config::Strict::enforce`].
     #[serde(default)]
     pub enforce: bool,
+    #[serde(default, skip_serializing_if = "crate::config::LinuxCopy::is_default")]
+    pub linux_copy: crate::config::LinuxCopy,
     pub hard_max_files: u32,
     pub window_secs: u32,
     #[serde(default)]

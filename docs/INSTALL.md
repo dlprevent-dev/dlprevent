@@ -1096,6 +1096,48 @@ Whether a share was covered is not a guess: the first log line after every
 start names the filesystems that took a mark (`journalctl -u deelpe`). A
 protected folder on a filesystem missing from that list is not watched.
 
+### Linux copy actions
+
+Choose **Rules → Strict folder → Enforce → Linux copies after the write**.
+Existing rules keep **Report only**. Windows copy handling is independent.
+On an unmanaged agent the corresponding entry in the `strict` array is
+
+```json
+{"path":"/srv/finance","enforce":true,
+ "linux_copy":{"action":"quarantine","exempt_processes":["/usr/bin/rsync"]}}
+```
+
+Use `report`, `quarantine` or `delete`. Start with reporting. A process
+reading a strict file and writing a same-name file can be a backup job.
+Exempt each backup executable by its full resolved path, e.g. `/usr/bin/cp`.
+That exempts **all** invocations of that executable from copy removal for
+that rule. With exemptions configured, an unidentified writer is spared too.
+Alerts and network restrictions remain. The general `allow_processes` list
+does not exempt strict copies.
+
+Only a denied, modified copy closed by its writer is eligible. The agent
+retains the fanotify descriptor, checks the device, inode and link count
+and rejects protected paths and aliases. Linux removal still needs a name.
+The agent requires a root-controlled directory chain, a single full mount of
+the target filesystem (ext, XFS or tmpfs) and a regular file with one link. User-writable
+directories, bind aliases, unresolved protected roots and uncertain
+identities can therefore yield an alert without removal. Keep the quarantine
+outside all protected trees. The alert reason gives the outcome.
+
+Quarantine copies the data into `/var/lib/deelpe/quarantine/<entry>/`
+(root, 0700), syncs it and its JSON record before removing the original,
+including across filesystems. The record contains the original path, UID,
+GID, mode, modification and quarantine times, size and alert ID. Use the
+entry in the alert, e.g. `sudo deelpe restore 42-1797354688350647597`.
+Restore needs the original directory and filesystem support for
+`O_TMPFILE`. It never overwrites, retains the quarantine entry and restores
+ordinary permissions, owner and mtime. Special mode bits, ACLs and extended
+attributes are not restored. Review retained and incomplete entries as root.
+**Delete** has no recovery command. Neither action prevents the initial copy.
+
+On Ubuntu 22.04 ARM64, `scripts/test-linux-copy.sh` verified a real `cp`,
+the alert reason, restore, overwrite refusal, deletion and a backup exemption.
+
 ### Network cage
 
 A strict folder with **enforce** takes the network from the process that read

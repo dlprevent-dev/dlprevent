@@ -205,6 +205,7 @@ fn config_wire_format() {
             allow_destinations: vec!["10.0.0.7:443".into()],
             strict: true,
             enforce: true,
+            linux_copy: Default::default(),
             hard_max_files: 100,
             window_secs: 60,
             ad_lock: false,
@@ -267,6 +268,7 @@ fn config_wire_format() {
     // Older central servers do not know the strict folder: no strict, no
     // allowlist, no intervention.
     assert!(!r.strict && !r.enforce && r.allow_destinations.is_empty());
+    assert!(r.linux_copy.is_default());
     for (v, s) in [
         (AccessVerdict::Ok, r#"{"kind":"ok"}"#),
         (AccessVerdict::Learning, r#"{"kind":"learning"}"#),

@@ -139,6 +139,7 @@ impl Sensor for Fanotify {
 /// What the sensor carries between events.
 pub(super) struct Ctx {
     tainted: TaintTable,
+    modified: std::collections::HashSet<(u32, (u64, u64))>,
     /// Binary → SHA-256, keyed by size and mtime as well: a swapped binary
     /// must not keep the identity of the one that was checked.
     hashes: HashMap<(PathBuf, u64, i64), String>,
@@ -151,6 +152,7 @@ impl Default for Ctx {
     fn default() -> Self {
         Self {
             tainted: TaintTable::new(),
+            modified: Default::default(),
             hashes: HashMap::new(),
             own: std::process::id(),
         }
@@ -208,7 +210,11 @@ fn mark_one(fan: RawFd, point: &str) -> Result<()> {
     // Without FAN_ONDIR no directory events arrive — and that is right:
     // browsing a folder carries nothing out (lab log 2026-09-07, where
     // Explorer counted as a reader on Windows for exactly that reason).
-    let mask = libc::FAN_OPEN | libc::FAN_ACCESS | libc::FAN_MODIFY | libc::FAN_OPEN_EXEC;
+    let mask = libc::FAN_OPEN
+        | libc::FAN_ACCESS
+        | libc::FAN_MODIFY
+        | libc::FAN_CLOSE_WRITE
+        | libc::FAN_OPEN_EXEC;
     let path = CString::new(point).context("mount point with a null byte")?;
     let rc = unsafe { libc::fanotify_mark(fan, flags, mask, libc::AT_FDCWD, path.as_ptr()) };
     if rc < 0 {
@@ -316,7 +322,7 @@ fn dispatch(ctx: &mut Ctx, buf: &[u8], tx: &mpsc::Sender<Event>) -> Result<bool>
             continue;
         }
         let Some(fd) = fd else { continue };
-        let Some(ev) = event(ctx, &fd, meta.mask, meta.pid as u32) else {
+        let Some(ev) = event(ctx, fd, meta.mask, meta.pid as u32) else {
             continue;
         };
         match tx.try_send(ev) {
@@ -356,7 +362,7 @@ fn close_rest(buf: &[u8], mut off: usize) {
 
 /// One fanotify event into a normalized one — or nothing, if the filter
 /// does not want it.
-fn event(ctx: &mut Ctx, fd: &OwnedFd, mask: u64, pid: u32) -> Option<Event> {
+fn event(ctx: &mut Ctx, fd: OwnedFd, mask: u64, pid: u32) -> Option<Event> {
     if pid == ctx.own {
         return None;
     }
@@ -395,16 +401,30 @@ fn event(ctx: &mut Ctx, fd: &OwnedFd, mask: u64, pid: u32) -> Option<Event> {
     //
     // The open still taints (above), because `cp` opens source *and*
     // target before the first byte flows; only the event is withheld.
+    // A write can be one block of a much larger copy. Only pass a file
+    // for removal on close, and only after an actual modification.
+    let (inode, nlink) = stat_of(&fd);
+    let key = inode.map(|i| (pid, i));
+    if mask & libc::FAN_MODIFY != 0 {
+        if let Some(k) = key {
+            if ctx.modified.len() >= 8192 {
+                ctx.modified.clear();
+                crate::filter::note_dropped();
+            }
+            ctx.modified.insert(k);
+        }
+    }
+    let closed = mask & libc::FAN_CLOSE_WRITE != 0 && key.is_some_and(|k| ctx.modified.remove(&k));
     let action = if mask & libc::FAN_OPEN_EXEC != 0 {
         FileAction::Exec
-    } else if mask & libc::FAN_MODIFY != 0 {
+    } else if closed {
         FileAction::Write
     } else if mask & libc::FAN_ACCESS != 0 {
         FileAction::Open
     } else {
         return None;
     };
-    let (inode, nlink) = stat_of(fd);
+
     let process = process_ref(ctx, pid);
     let argv = if action == FileAction::Exec {
         cmdline(pid)
@@ -412,6 +432,7 @@ fn event(ctx: &mut Ctx, fd: &OwnedFd, mask: u64, pid: u32) -> Option<Event> {
         None
     };
     Some(Event::File(FileEvent {
+        closed_file: closed.then(|| std::sync::Arc::new(std::fs::File::from(fd))),
         at: Utc::now(),
         process,
         path: PathBuf::from(path),

@@ -291,6 +291,7 @@ unsafe extern "system" fn on_event(rec: *mut EVENT_RECORD) {
     for p in ctx.procs.take_pending() {
         let path = p.path.clone();
         let intro = Event::File(FileEvent {
+            closed_file: None,
             at: Utc::now(),
             process: p,
             path,
@@ -399,6 +400,7 @@ fn file_event(ctx: &mut Ctx, rec: *mut EVENT_RECORD, id: u16) -> Option<Event> {
                 FileAction::Write
             };
             Some(Event::File(FileEvent {
+                closed_file: None,
                 at: Utc::now(),
                 process: ctx.procs.get(pid),
                 path: path.into(),

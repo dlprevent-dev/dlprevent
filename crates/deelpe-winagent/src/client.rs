@@ -693,6 +693,7 @@ fn to_config(c: &AgentConfig, skipped: &mut Vec<String>) -> Config {
                 path: PathBuf::from(&r.path),
                 allow: r.allow_destinations.clone(),
                 enforce: r.enforce,
+                linux_copy: Default::default(),
             })
             .collect(),
         c.learn_days,
@@ -875,6 +876,7 @@ mod tests {
             ..Default::default()
         };
         let ev = Event::File(deelpe_core::event::FileEvent {
+            closed_file: None,
             at: Utc::now(),
             process: deelpe_core::event::ProcessRef {
                 pid: 4242,
