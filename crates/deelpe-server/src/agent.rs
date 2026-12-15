@@ -40,6 +40,7 @@ pub fn router(state: Shared) -> Router {
         .route("/agent/enroll", post(enroll))
         .route("/agent/renew", post(renew))
         .route("/agent/report", post(report))
+        .route("/agent/quarantine", post(quarantine))
         // The program for an agent that was enrolled long ago: identified
         // by its certificate, not by a token. Without this an agent would
         // never get at a new build after enrollment — its token is burned.
@@ -249,6 +250,18 @@ async fn authenticated_agent(
         return Err(ApiError(StatusCode::FORBIDDEN, "agent revoked".into()));
     }
     Ok((agent, fp))
+}
+
+async fn quarantine(
+    State(st): State<Shared>,
+    peer_cert: Option<Extension<PeerCert>>,
+    Json(sync): Json<deelpe_core::quarantine::Sync>,
+) -> Result<Json<deelpe_core::quarantine::Reply>, ApiError> {
+    let (agent, _) = authenticated_agent(&st, peer_cert).await?;
+    if agent.kind != "linux" {
+        return Err(ApiError(StatusCode::FORBIDDEN, "Linux agents only".into()));
+    }
+    crate::api::quarantine::sync(&st.pool, agent.id, sync).await
 }
 
 /// A new certificate for an agent the connection already identifies. No

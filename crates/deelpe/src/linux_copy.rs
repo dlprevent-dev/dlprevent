@@ -21,6 +21,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod dashboard;
+
 const VAULT: &str = "/var/lib/deelpe/quarantine";
 
 pub struct LinuxEnforcer<'a> {
@@ -286,14 +288,12 @@ pub fn restore(id: &str) -> Result<()> {
 
 fn restore_from(cfg: &Config, vault: &Path, id: &str) -> Result<()> {
     ensure!(unsafe { libc::geteuid() } == 0, "root required");
-    ensure!(
-        !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit() || b == b'-'),
-        "invalid quarantine id"
-    );
-    let entry = vault.join(id);
-    outside(cfg, &entry)?;
-    trusted_dir(&entry)?;
-    let record: Record = serde_json::from_slice(&fs::read(entry.join("record.json"))?)?;
+    let (record, _) = dashboard::inspect(vault, id)?;
+    restore_record(cfg, &vault.join(id), &record)
+}
+
+fn restore_record(cfg: &Config, entry: &Path, record: &Record) -> Result<()> {
+    outside(cfg, entry)?;
     let path = &record.original;
     let dir = path.parent().context("original directory")?;
     let parent = trusted_dir(dir)?;
@@ -330,6 +330,7 @@ fn restore_from(cfg: &Config, vault: &Path, id: &str) -> Result<()> {
         return Err(io::Error::last_os_error().into());
     }
     tmp.sync_all()?;
+    outside(cfg, path)?;
     if unsafe {
         libc::linkat(
             tmp.as_raw_fd(),
@@ -352,7 +353,7 @@ mod tests {
     use deelpe_core::{event::ProcessRef, identity::ProcessIdentity};
     use std::os::unix::fs::symlink;
 
-    fn observed(path: &Path) -> FileEvent {
+    pub(super) fn observed(path: &Path) -> FileEvent {
         let file = File::open(path).unwrap();
         let m = file.metadata().unwrap();
         FileEvent {

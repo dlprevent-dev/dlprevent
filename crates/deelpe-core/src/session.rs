@@ -162,6 +162,13 @@ impl Session {
         })
     }
 
+    pub async fn quarantine(
+        &self,
+        sync: &crate::quarantine::Sync,
+    ) -> Result<Option<crate::quarantine::Reply>> {
+        self.client.quarantine(sync).await
+    }
+
     /// Fetch the agent program that lies ready. Over the same connection
     /// as the report, with the same certificate. With it the release
     /// statement, when the central server has one.

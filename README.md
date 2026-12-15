@@ -205,6 +205,10 @@ can judge, and it stays the operator's responsibility.
   Linux defaults to reporting, including on upgrade. Strict rules with
   **Enforce** can [quarantine or delete eligible copies](docs/INSTALL.md#linux-copy-actions)
   in administrator-controlled directories after the write.
+  In [Monitoring → Quarantine](docs/INSTALL.md#restore-a-linux-copy-from-the-dashboard),
+  administrators can restore a copy to its original path or permanently
+  delete the retained copy. Files stay on the Linux agent. Offline requests
+  wait for the agent to reconnect.
 - **Linux open guard.** The [dashboard and local configuration](docs/INSTALL.md#guarded-folders)
   can refuse file opens. A matching refusal in either policy wins.
 - **AI agents (Linux).** Every tool call of a Hermes agent — tool, command,

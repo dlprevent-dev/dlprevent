@@ -1176,6 +1176,42 @@ The Linux [unlinkat interface](https://man7.org/linux/man-pages/man2/unlink.2.ht
 does not provide an atomic compare-inode-and-remove operation against a
 concurrent privileged actor.
 
+### Restore a Linux copy from the dashboard
+
+Upgrade the central server (including the web UI) and the enrolled Linux
+agent. The server applies migration 0027 on startup. Older agents can keep
+reporting alerts. They do not publish quarantine inventory or run commands.
+An updated agent can still report to an older server and use local restore.
+
+1. Sign in as an administrator and open **Monitoring → Quarantine**. Find
+   the original path or alert number. Check the agent, owner (UID and GID),
+   size and time. The alert link opens the central alert when available.
+2. Choose **Restore** and confirm. The agent recreates the file at its
+   original path using the same checks as `sudo deelpe restore <entry>`.
+   A protected destination, an unsafe directory or an existing file will
+   block restoration. Check **Failed** for the reason.
+3. Wait for **Restored** and verify the file. Restore keeps the vault copy.
+   To remove that copy, choose **Permanently delete** and confirm. This
+   cannot be undone. The restored file stays in place. A rule set to
+   **Delete permanently** bypasses quarantine and has no restore option.
+
+The page shows the last inventory received from each agent. The agent sends
+metadata over its client-authenticated connection, including existing valid
+entries, up to 100 per check-in. File contents stay on disk. Offline orders
+remain queued until check-in. Each agent takes up to eight orders at once.
+**System → Audit log** records the administrator's request and the agent's
+result separately. A local CLI restore retains the entry and does not
+generate a dashboard command result.
+
+The agent saves a receipt before acting. If interrupted, it returns the
+saved result on redelivery. If the result is uncertain, inspect the original
+path and vault on the agent before requesting another action. Review
+incomplete or unsafe entries locally as root.
+
+The dashboard workflow was verified in Chromium with an Ubuntu 24.04 ARM64
+VM, including a strict-folder `cp`, offline restore, byte comparison,
+overwrite refusal, permanent removal of the retained copy and audit entries.
+
 ### Network cage
 
 A strict folder with **enforce** takes the network from the process that read

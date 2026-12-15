@@ -384,6 +384,8 @@ async fn central_loop(
     // The key is (address, agent ID): if either of the two changes, the
     // session needs rebuilding.
     let mut session: Option<(String, Session)> = None;
+    #[cfg(target_os = "linux")]
+    let mut quarantine_cursor = String::new();
     let mut cstate = CentralState::load();
     if cfg!(target_os = "linux") && !cstate.linux_policy_loaded {
         cstate.generation = 0;
@@ -563,6 +565,21 @@ async fn central_loop(
                         drop(s);
                         tracing::info!("central: learning phase finished, {n} pairs known");
                         record_change(&format!("Central learn confirm ({n} pairs)"));
+                    }
+                }
+                // Wait for policy installation to succeed before processing
+                // commands. Fetch the local policy after the network round trip.
+                #[cfg(target_os = "linux")]
+                if new_config.generation == cstate.generation {
+                    let policy = || async { st.lock().await.corr.config().clone() };
+                    if let Err(e) = crate::linux_copy::dashboard::exchange(
+                        session,
+                        &mut quarantine_cursor,
+                        policy,
+                    )
+                    .await
+                    {
+                        tracing::warn!("central quarantine: {e:#}");
                     }
                 }
                 if let Some(want) = &new_config.update_to_sha256 {
