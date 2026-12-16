@@ -1702,9 +1702,15 @@ impl Correlator {
             "guard_scan_failed" => Some("piece the guard could not scan".to_string()),
             _ => None,
         });
+        // An address or a key is no attack.
+        let kind = if g.rules.iter().all(|r| r == "pii_detection") {
+            "personal data or a key"
+        } else {
+            "prompt injection"
+        };
         let what = by_rule.unwrap_or_else(|| match g.direction.as_str() {
-            "tool_result" => format!("prompt injection in the result of tool {tool}"),
-            "tool_definition" => format!("prompt injection in the description of tool {tool}"),
+            "tool_result" => format!("{kind} in the result of tool {tool}"),
+            "tool_definition" => format!("{kind} in the description of tool {tool}"),
             "output" => "the model's answer or tool call".to_string(),
             "system" => "the system prompt".to_string(),
             _ => "the user's prompt".to_string(),
@@ -4729,6 +4735,12 @@ mod tests {
                 "unscanned_content",
                 false,
                 "image or file the guard could not read",
+            ),
+            (
+                "tool_result",
+                "pii_detection",
+                false,
+                "personal data or a key in the result of tool web_extract",
             ),
             (
                 "output",
