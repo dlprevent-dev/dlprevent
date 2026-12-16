@@ -196,7 +196,7 @@ provider is left alone.
 What each agent behind the guard may do is a
 [profile](https://github.com/dlprevent-dev/dlprevent-guard#profiles) per route.
 The dashboard makes and assigns them under *Guard*. Once per host, in the
-guard's `guard/` folder (guard from December 2026, agent newer than 0.3.1):
+guard's `guard/` folder (guard from December 2026, server and agent 0.3.2 or newer):
 
 ```bash
 git pull
