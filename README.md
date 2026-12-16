@@ -4,7 +4,7 @@
 
 # DLPrevent
 
-**Lean data-loss detection for macOS, Windows and Linux — with a central dashboard**
+**Data-loss detection for Windows and Linux with a central dashboard**
 
 You pick the folders; the tool warns when a program reads from one of them
 and then sends data outward.
@@ -13,13 +13,18 @@ and then sends data outward.
 [![Rust](https://img.shields.io/badge/Rust-1.90%2B-b7410e?logo=rust&logoColor=white)](rust-toolchain.toml)
 [![Postgres](https://img.shields.io/badge/Postgres-18%2B-336791?logo=postgresql&logoColor=white)](docs/SERVER.md)
 [![Docker](https://img.shields.io/badge/Docker-Ready-2496ed?logo=docker&logoColor=white)](docs/INSTALL.md)
-[![Platforms](https://img.shields.io/badge/Agents-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-555)](docs/INSTALL.md)
+[![Platforms](https://img.shields.io/badge/Agents-Windows%20%C2%B7%20Linux-555)](docs/INSTALL.md)
 
 </div>
 
 ---
 
-![DLPrevent central dashboard: open alerts, hard-limit verdicts, reads per folder and top readers](docs/images/dashboard.png)
+[DLPrevent v0.3.0](https://github.com/dlprevent-dev/dlprevent/releases/tag/v0.3.0)
+includes agents for Windows and Linux. **macOS remains experimental.**
+The [previous Mac build](https://github.com/dlprevent-dev/dlprevent/releases/tag/v0.2.0)
+is available for testing.
+
+![DLPrevent 0.3.0 overview with sample alerts, online agents, hourly reads and top readers](docs/images/dashboard.png)
 
 ## Why this exists
 
@@ -75,14 +80,25 @@ before you install anything. Treat that section as part of the product.
 ## Overview
 
 Two parts, usable separately:
-- **Standalone.** The **DLPrevent** menu-bar app plus a background service on
+- **Standalone (experimental).** The **DLPrevent** menu-bar app plus a background service on
   the Mac. Runs on its own, with no outbound network access.
 - **Central server.** A dashboard with login that agents report to, syslog
   intake for NAS boxes without an agent (Synology, QNAP, TrueNAS/Samba), and
   rules for business-critical folders with an emergency brake and a learned
   baseline per user.
 
-And one add-on, for a Linux host that runs an **AI agent** (Hermes):
+### Quarantine
+
+Open **Monitoring → Quarantine** to review copies held on Windows workstations
+and Linux devices. Each entry links to the related alert when available.
+You can restore a file to its original path or permanently delete the retained
+copy. Offline devices receive queued requests when they reconnect.
+
+![Quarantine with sample Windows and Linux files, a queued restore, retained copies and available actions](docs/images/quarantine.png)
+
+### AI agent monitoring
+
+For a Linux host that runs **Hermes**:
 - **[dlprevent-guard](https://github.com/dlprevent-dev/dlprevent-guard).** A
   container between the agent and its model provider that reports prompt
   injections and data on its way out. The Linux agent needs nothing extra:
@@ -204,7 +220,7 @@ can judge, and it stays the operator's responsibility.
   **Enforce** have separate choices for [Windows workstations](docs/INSTALL.md#windows-copy-actions)
   and [Linux](docs/INSTALL.md#linux-copy-actions). New dashboard rules start
   on **Report only**. Existing enforced Windows rules retain **Delete**.
-  Windows quarantine targets local NTFS and awaits native validation.
+  Windows quarantine requires a local NTFS volume.
   Under **Monitoring → Quarantine**, administrators can restore a copy to
   its original path or permanently delete the retained copy. Files stay on
   the agent. Offline requests wait for the agent to reconnect.
@@ -287,7 +303,7 @@ Ubuntu/Debian package and an RPM for EL9. See the [Linux VM results](docs/INSTAL
 - **Four roles from four artefacts:** Windows workstation and Windows file
   server share the same EXE, the role is chosen at enrolment; macOS gets the
   app bundle; Linux gets the program for its architecture (amd64, arm64).
-- **Agents update themselves from the dashboard.** The program is staged on
+- **Windows and Linux agents can update from the dashboard.** The program is staged on
   the server, its signature checked against the release key; an agent fetches
   it on its next report, verifies the checksum and restarts into it. One
   device first, or the whole fleet. Certificates renew without a new token.
