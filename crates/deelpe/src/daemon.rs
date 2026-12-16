@@ -274,7 +274,12 @@ pub async fn run() -> Result<()> {
             else {
                 continue;
             };
-            deelpe_core::pipeline::enforce(s.corr.config(), &mut judged, &MacEnforcer);
+            let cfg = s.corr.config();
+            #[cfg(target_os = "linux")]
+            let adapter = crate::linux_copy::LinuxEnforcer { cfg, event: &ev };
+            #[cfg(not(target_os = "linux"))]
+            let adapter = MacEnforcer;
+            deelpe_core::pipeline::enforce(cfg, &mut judged, &adapter);
             let a = judged.into_alert();
             // On failure it stays in memory (AlertLog), only the disk copy
             // is missing.
@@ -379,7 +384,12 @@ async fn central_loop(
     // The key is (address, agent ID): if either of the two changes, the
     // session needs rebuilding.
     let mut session: Option<(String, Session)> = None;
+    #[cfg(target_os = "linux")]
+    let mut quarantine_cursor = String::new();
     let mut cstate = CentralState::load();
+    if cfg!(target_os = "linux") && !cstate.linux_policy_loaded {
+        cstate.generation = 0;
+    }
     // Counts the update attempts per checksum; see `deelpe_core::update::Updater`.
     let mut updater = deelpe_core::update::Updater::default();
     loop {
@@ -557,6 +567,21 @@ async fn central_loop(
                         record_change(&format!("Central learn confirm ({n} pairs)"));
                     }
                 }
+                // Wait for policy installation to succeed before processing
+                // commands. Fetch the local policy after the network round trip.
+                #[cfg(target_os = "linux")]
+                if new_config.generation == cstate.generation {
+                    let policy = || async { st.lock().await.corr.config().clone() };
+                    if let Err(e) = crate::linux_copy::dashboard::exchange(
+                        session,
+                        &mut quarantine_cursor,
+                        policy,
+                    )
+                    .await
+                    {
+                        tracing::warn!("central quarantine: {e:#}");
+                    }
+                }
                 if let Some(want) = &new_config.update_to_sha256 {
                     match self_update(session, want, &mut updater).await {
                         Ok(true) => {
@@ -697,6 +722,7 @@ async fn release_central_config(st: &Mutex<State>, cstate: &mut deelpe::central:
         update_config(&mut s, |c| {
             c.watched.retain(|p| !managed.contains(p));
             c.strict.clear();
+            c.central_guarded.clear();
         })
     };
     match res {
@@ -746,6 +772,8 @@ async fn apply_central_config(
             path: std::path::PathBuf::from(&r.path),
             allow: r.allow_destinations.clone(),
             enforce: r.enforce,
+            linux_copy: r.linux_copy.clone(),
+            windows_copy: None,
         })
         .collect();
     let old = std::mem::take(&mut cstate.managed);
@@ -758,6 +786,18 @@ async fn apply_central_config(
             }
         }
         c.strict = strict.clone();
+        #[cfg(target_os = "linux")]
+        {
+            c.central_guarded = mine
+                .iter()
+                .filter_map(|r| {
+                    Some(deelpe_core::config::Guard {
+                        path: r.path.clone().into(),
+                        processes: r.linux_guard.clone()?,
+                    })
+                })
+                .collect();
+        }
         // Like the strict folders: the list comes entirely from the
         // central server. Leaving it standing here would keep a process
         // allowed after the dashboard took it off the list.
@@ -781,6 +821,7 @@ async fn apply_central_config(
             ));
             cstate.managed = wanted;
             cstate.generation = cfg.generation;
+            cstate.linux_policy_loaded = cfg!(target_os = "linux");
         }
         Err(e) => {
             tracing::error!("central: configuration not applied: {e:#}");
@@ -837,16 +878,15 @@ fn fresh_touches(corr: &mut Correlator) -> Vec<(u32, String, Vec<String>, bool)>
 
 /// What this service can do about a forbidden exfiltration.
 ///
-/// An adapter on the seam that `deelpe_core::pipeline` opens up; the second
-/// one sits in the Windows workstation agent and can additionally remove
-/// the copy.
+/// macOS keeps reporting through the existing adapter.
+#[cfg(not(target_os = "linux"))]
 struct MacEnforcer;
 
+#[cfg(not(target_os = "linux"))]
 impl deelpe_core::pipeline::Enforcer for MacEnforcer {
     fn delete_copy(&self, _a: &deelpe_core::correlate::Alert) -> String {
         // A copy out of a strict folder is forbidden too, but the process
         // doing the copying is the Finder: killing it helps nobody.
-        // Removing the copy only exists on the Windows workstation so far.
         "copy NOT deleted: only Windows endpoints can do that".into()
     }
 }
@@ -1113,13 +1153,14 @@ fn arm_sensors(cfg: &Config) {
     let paths: Vec<String> = cfg
         .watched
         .iter()
+        .chain(cfg.strict.iter().map(|s| &s.path))
         .map(|p| p.display().to_string())
         .collect();
     deelpe_sensors::set_watched(deelpe_sensors::Watch::Folders {
         paths: &paths,
         taint_ttl: cfg.sensor_taint_ttl(),
     });
-    deelpe_sensors::set_guarded(&cfg.guarded);
+    deelpe_sensors::set_guarded(&cfg.guards().cloned().collect::<Vec<_>>());
 }
 
 /// Tighten an existing file to 0600 (older versions wrote 0644).

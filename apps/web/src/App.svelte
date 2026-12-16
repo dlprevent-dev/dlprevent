@@ -10,6 +10,7 @@
   import Login from './pages/Login.svelte';
   import Overview from './pages/Overview.svelte';
   import Alerts from './pages/Alerts.svelte';
+  import Quarantine from './pages/Quarantine.svelte';
   import Rules from './pages/Rules.svelte';
   import Agents from './pages/Agents.svelte';
   import Sources from './pages/Sources.svelte';
@@ -37,7 +38,7 @@
   // Groups instead of one long list: first what you look at daily, then what
   // you set up, last the plumbing. `admin` means: administrators only.
   const groups = [
-    { title: 'Monitoring', items: [['/', 'Overview', 'overview', false], ['/alerts', 'Alerts', 'alert', false]] },
+    { title: 'Monitoring', items: [['/', 'Overview', 'overview', false], ['/alerts', 'Alerts', 'alert', false], ['/quarantine', 'Quarantine', 'quarantine', true]] },
     { title: 'Setup', items: [['/rules', 'Rules', 'rules', true], ['/agents', 'Agents', 'agents', true], ['/sources', 'Sources', 'sources', true]] },
     { title: 'System', items: [['/users', 'Users', 'users', true], ['/settings', 'Settings', 'settings', true], ['/sso', 'Single sign-on', 'lock', true], ['/audit', 'Audit log', 'audit', true], ['/account', 'Account', 'key', false]] },
     ...(extraPages.length ? [{ title: 'Enterprise', items: extraPages.map((p) => [p.path, p.label, p.icon, p.admin] as const) }] : []),
@@ -103,6 +104,7 @@
         <div class="card pad empty"><Icon name="lock" size={22} /><b>Administrators only</b><span>Your account can view monitoring, not administration.</span></div>
       {:else if route.path === '/'}<Overview />
       {:else if route.path === '/alerts'}<Alerts onchange={refreshBadge} />
+      {:else if route.path === '/quarantine'}<Quarantine />
       {:else if route.path === '/rules'}<Rules />
       {:else if route.path === '/agents'}<Agents />
       {:else if route.path === '/sources'}<Sources />

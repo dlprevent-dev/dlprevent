@@ -61,8 +61,8 @@ and, in the places where it matters most, to make the answer *"nothing did"*.
   program loses its network on all three systems, and on a Windows
   workstation the browser upload is refused before a byte moves (Firefox
   straight away; Chrome and Edge once the browser is enrolled in its
-  vendor's management) and a copy that made it out of the folder is deleted
-  again.
+  vendor's management). On Windows workstations and Linux, choose
+  **Report**, **Quarantine** or **Delete** for copies after the write.
 
 **And a promise about what it is not.** This is a detection tool with a
 narrow enforcement edge, not a guarantee. Nobody can stop a photograph of a
@@ -105,10 +105,10 @@ dashboard; all of it is the operator's decision.
 
 **It detects. It does not make data loss impossible.** DLPrevent watches the
 folders you name and reports when a program reads from one of them and then
-sends data outward. What it stops before the bytes move is narrow: a strict
-folder deletes the copy and cages the sender, and a browser upload is
-refused — in Firefox straight away, in Chrome and Edge once the browser is
-cloud-managed. Everything else is reported after the fact, or not seen at
+sends data outward. An enforced strict folder can cage the sender and act
+on an eligible copy after the write. A browser upload can be refused in
+Firefox straight away, in Chrome and Edge once the browser is cloud-managed.
+Everything else is reported after the fact, or not seen at
 all — a photo of the screen, a private phone, an encrypted container, a
 channel nobody monitors. Treat it as one control among several, never as the
 one that makes the others unnecessary.
@@ -188,7 +188,9 @@ can judge, and it stays the operator's responsibility.
   the allow list.
 - **USB sticks and network drives.** A program that read from the folder
   writes or copies to an external or mounted volume. One warning per program
-  and volume, with the file count.
+  and volume, with the file count. Linux recognises removable block devices
+  and USB ancestry in sysfs. [Same-filesystem moves](docs/INSTALL.md#linux-moves-and-removable-storage)
+  need runtime support for `FAN_RENAME`.
 - **Strict folders ("block all").** A folder distributed by the central
   server can be declared off-limits: nothing may leave it except to
   explicitly allowed destinations (IP or network, optional port). Browser
@@ -198,8 +200,16 @@ can judge, and it stays the operator's responsibility.
   the first byte, the network of the sending program, the copy that left the
   folder.
 - **Copying out of a strict folder is forbidden as well** — to local disk,
-  a USB stick or a network drive. On a Windows workstation the agent removes
-  the copy again when "Enforce" is set; the Mac only reports it.
+  a USB stick or a network drive. The Mac reports copies. Strict rules with
+  **Enforce** have separate choices for [Windows workstations](docs/INSTALL.md#windows-copy-actions)
+  and [Linux](docs/INSTALL.md#linux-copy-actions). New dashboard rules start
+  on **Report only**. Existing enforced Windows rules retain **Delete**.
+  Windows quarantine targets local NTFS and awaits native validation.
+  Under **Monitoring → Quarantine**, administrators can restore a copy to
+  its original path or permanently delete the retained copy. Files stay on
+  the agent. Offline requests wait for the agent to reconnect.
+- **Linux open guard.** The [dashboard and local configuration](docs/INSTALL.md#guarded-folders)
+  can refuse file opens. A matching refusal in either policy wins.
 - **AI agents (Linux).** Every tool call of a Hermes agent — tool, command,
   and the Telegram user who asked — goes into the agent's log, and an alert
   about one of its processes names the session and call behind it. A
@@ -252,7 +262,7 @@ never learned and always reported.
 
 For environments with file servers, NAS boxes and several workstations. One
 installation per customer, deliberately without tenants. Docker or
-Ubuntu/Debian package.
+Ubuntu/Debian package and an RPM for EL9. See the [Linux VM results](docs/INSTALL.md#linux-vm-checks) for the tested kernels and architectures.
 
 - **Dashboard with login:** open alerts, verdicts, reads per folder, top
   readers, working through warnings. Narrow the list by time, source,
@@ -361,9 +371,9 @@ customers reach support at support@dlprevent.ch.
 - **Windows kernel driver for customers.** A minifilter is the only way to
   refuse a copy *before* it happens. The lab version is removed; a shippable
   one needs an EV certificate and Microsoft attestation signing.
-- **Linux, the rest of it.** Read-then-send detection and the network cage
-  of strict folders are in. Still missing: uploads over QUIC — the kernel
-  keeps no byte counter for UDP — and external volumes.
+- **Linux.** QUIC uploads still lack per-process byte accounting. See
+  [copy and move prevention](docs/LINUX-PREVENTION.md) for the feasibility
+  of enforcing a decision before a write or rename.
 - **Cloud hosting on request.** A hosted central server per customer,
   operated by us. Ask via info@dlprevent.ch.
 - **Finer-grained access control.** Today an account is either administrator

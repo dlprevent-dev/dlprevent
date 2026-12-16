@@ -24,6 +24,12 @@ pub(super) struct RuleBody {
     allow_destinations: Vec<String>,
     #[serde(default)]
     enforce: bool,
+    #[serde(default)]
+    linux_copy: deelpe_core::config::LinuxCopy,
+    #[serde(default)]
+    windows_copy: Option<deelpe_core::config::CopyAction>,
+    #[serde(default)]
+    linux_guard: Option<Vec<String>>,
     #[serde(default = "d100")]
     hard_max_files: i32,
     #[serde(default = "d60")]
@@ -89,6 +95,39 @@ impl RuleBody {
         if !self.strict {
             self.enforce = false;
         }
+        if let Some(processes) = &self.linux_guard {
+            if self.scope == "source"
+                || !self.path.starts_with('/')
+                || !self
+                    .path
+                    .split('/')
+                    .skip(1)
+                    .all(|c| !matches!(c, "" | "." | ".."))
+            {
+                return Err(bad("An open guard needs an absolute Linux folder path without dot segments or a trailing slash"));
+            }
+            if processes
+                .iter()
+                .any(|s| s.trim().is_empty() || s.trim() != s)
+            {
+                return Err(bad(
+                    "Remove blank guard entries and leading or trailing spaces",
+                ));
+            }
+        }
+        if !self.enforce {
+            self.linux_copy = Default::default();
+        }
+        if self
+            .linux_copy
+            .exempt_processes
+            .iter()
+            .any(|p| !p.starts_with('/') || p.trim() != p)
+        {
+            return Err(bad(
+                "Linux copy exemptions require absolute executable paths",
+            ));
+        }
         Ok(())
     }
 }
@@ -104,8 +143,8 @@ pub(super) async fn create_rule(
 ) -> R<RuleRow> {
     b.validate()?;
     let row: RuleRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO rules (name, path, scope, agent_id, source_id, allowed_groups, lockdown, strict, allow_destinations, enforce, hard_max_files, window_secs, ad_lock, enabled) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) RETURNING {RULE_COLS}"
+        "INSERT INTO rules (name, path, scope, agent_id, source_id, allowed_groups, lockdown, strict, allow_destinations, enforce, hard_max_files, window_secs, ad_lock, enabled, linux_copy, linux_guard, windows_copy) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING {RULE_COLS}"
     )))
     .bind(&b.name)
     .bind(&b.path)
@@ -121,6 +160,14 @@ pub(super) async fn create_rule(
     .bind(b.window_secs)
     .bind(b.ad_lock)
     .bind(b.enabled)
+    .bind(sqlx::types::Json(&b.linux_copy))
+    .bind(&b.linux_guard)
+    // Older API callers creating an enforced rule expect deletion.
+    .bind(sqlx::types::Json(b.windows_copy.unwrap_or(if b.enforce {
+        deelpe_core::config::CopyAction::Delete
+    } else {
+        deelpe_core::config::CopyAction::Report
+    })))
     .fetch_one(&st.pool)
     .await?;
     db::bump_generation(&st.pool).await?;
@@ -142,7 +189,7 @@ pub(super) async fn update_rule(
 ) -> R<RuleRow> {
     b.validate()?;
     let row: Option<RuleRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "UPDATE rules SET name = $2, path = $3, scope = $4, agent_id = $5, source_id = $6, allowed_groups = $7, lockdown = $8, strict = $9, allow_destinations = $10, enforce = $11, hard_max_files = $12, window_secs = $13, ad_lock = $14, enabled = $15, updated_at = now() \
+        "UPDATE rules SET name = $2, path = $3, scope = $4, agent_id = $5, source_id = $6, allowed_groups = $7, lockdown = $8, strict = $9, allow_destinations = $10, enforce = $11, hard_max_files = $12, window_secs = $13, ad_lock = $14, enabled = $15, linux_copy = $16, linux_guard = $17, windows_copy = COALESCE($18, windows_copy), updated_at = now() \
          WHERE id = $1 RETURNING {RULE_COLS}"
     )))
     .bind(id)
@@ -160,6 +207,9 @@ pub(super) async fn update_rule(
     .bind(b.window_secs)
     .bind(b.ad_lock)
     .bind(b.enabled)
+    .bind(sqlx::types::Json(&b.linux_copy))
+    .bind(&b.linux_guard)
+    .bind(b.windows_copy.map(sqlx::types::Json))
     .fetch_optional(&st.pool)
     .await?;
     let row = row.ok_or_else(not_found)?;
@@ -208,10 +258,39 @@ mod tests {
             strict,
             allow_destinations: allow.iter().map(|s| s.to_string()).collect(),
             enforce,
+            linux_copy: Default::default(),
+            windows_copy: None,
+            linux_guard: None,
             hard_max_files: 100,
             window_secs: 60,
             ad_lock: false,
             enabled: true,
+        }
+    }
+
+    #[test]
+    fn copy_action_requires_enforce_and_absolute_exemptions() {
+        use deelpe_core::config::CopyAction;
+        let mut b = rule_body(true, true, &[]);
+        b.linux_copy.action = CopyAction::Quarantine;
+        b.linux_copy.exempt_processes.push("cp".into());
+        assert!(b.validate().is_err());
+        b.linux_copy.exempt_processes = vec!["/usr/bin/cp".into()];
+        assert!(b.validate().is_ok());
+        assert_eq!(b.linux_copy.action, CopyAction::Quarantine);
+        b.enforce = false;
+        assert!(b.validate().is_ok());
+        assert!(b.linux_copy.is_default());
+    }
+
+    #[test]
+    fn a_guard_can_deny_every_program_but_needs_a_linux_path() {
+        let mut b = rule_body(false, false, &[]);
+        b.linux_guard = Some(vec![]);
+        assert!(b.validate().is_ok());
+        for path in ["GL", "/srv/..", "//", "/./", "/srv/../etc"] {
+            b.path = path.into();
+            assert!(b.validate().is_err());
         }
     }
 

@@ -1695,6 +1695,9 @@ impl Correlator {
         if let Some(m) = &g.model {
             via.push_str(&format!(", model {m}"));
         }
+        if let Some(u) = &g.upstream {
+            via.push_str(&format!(", route {u}"));
+        }
         let (id, first_at, blocked) = (a.id, a.first_at, a.blocked > 0);
         let alert = Alert {
             id,
@@ -1878,6 +1881,7 @@ mod tests {
 
     fn open(p: ProcessRef, path: &str, at: DateTime<Utc>) -> Event {
         Event::File(FileEvent {
+            closed_file: None,
             at,
             process: p,
             path: path.into(),
@@ -1897,6 +1901,7 @@ mod tests {
         at: DateTime<Utc>,
     ) -> Event {
         Event::File(FileEvent {
+            closed_file: None,
             at,
             process: p,
             path: path.into(),
@@ -1946,6 +1951,7 @@ mod tests {
         at: DateTime<Utc>,
     ) -> Event {
         Event::File(FileEvent {
+            closed_file: None,
             at,
             process: p,
             path: path.into(),
@@ -1972,6 +1978,7 @@ mod tests {
         let mut c = Correlator::new(cfg());
         let now = Utc::now();
         let ln = Event::File(FileEvent {
+            closed_file: None,
             at: now,
             process: proc_named(5, Some(1), "/bin/ln", "com.apple.ln"),
             path: "/Users/me/Steuern/a.pdf".into(),
@@ -2053,6 +2060,7 @@ mod tests {
         let now = Utc::now();
         let cp = |i: u64, dir: &str, at| {
             Event::File(FileEvent {
+                closed_file: None,
                 at,
                 process: proc_named(5, Some(1), "/bin/cp", "com.apple.cp"),
                 path: format!("/Users/me/Steuern/{i}.pdf").into(),
@@ -2087,6 +2095,7 @@ mod tests {
         assert_eq!(n.files, vec![PathBuf::from("/Users/me/Steuern/1.pdf")]);
         // Inside the folder, and a copy of a copy: silent.
         let inside = Event::File(FileEvent {
+            closed_file: None,
             at: now,
             process: proc_named(5, Some(1), "/bin/cp", "com.apple.cp"),
             path: "/Users/me/Steuern/1.pdf".into(),
@@ -2098,6 +2107,7 @@ mod tests {
         });
         assert!(c.ingest(&inside).is_none());
         let second_hop = Event::File(FileEvent {
+            closed_file: None,
             at: now,
             process: proc_named(5, Some(1), "/bin/cp", "com.apple.cp"),
             path: "/Users/me/Desktop/1.pdf".into(),
@@ -2113,6 +2123,7 @@ mod tests {
         );
         // A rename out counts as well.
         let mv = Event::File(FileEvent {
+            closed_file: None,
             at: now,
             process: proc_named(7, Some(1), "/bin/mv", "com.apple.mv"),
             path: "/Users/me/Steuern/3.pdf".into(),
@@ -2132,6 +2143,7 @@ mod tests {
             "/Users/me/Library/Caches/3.pdf",
         ] {
             let trash = Event::File(FileEvent {
+                closed_file: None,
                 at: now,
                 process: proc_named(
                     8,
@@ -2196,6 +2208,8 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2231,6 +2245,8 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2270,6 +2286,8 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2317,6 +2335,8 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2363,6 +2383,8 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2409,6 +2431,8 @@ mod tests {
                 path: r"\\FS-01\GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2432,6 +2456,8 @@ mod tests {
                 path: r"C:\Freigaben\GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg
         };
@@ -2454,6 +2480,8 @@ mod tests {
                 // Generously allowed — for the network. Not for the disk.
                 allow: vec!["0.0.0.0/0".into(), "10.0.0.5:443".into()],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2492,6 +2520,8 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2662,6 +2692,7 @@ mod tests {
         let now = Utc::now();
         let cp = |i: u64, at| {
             Event::File(FileEvent {
+                closed_file: None,
                 at,
                 process: proc_named(5, Some(1), "/bin/cp", "com.apple.cp"),
                 path: format!("/Users/me/Steuern/{i}.pdf").into(),
@@ -2695,6 +2726,7 @@ mod tests {
         assert_eq!(c.derived_count(), 0, "USB-Ziel ist kein abgeleiteter Pfad");
         // A different volume: its own alert. Snapshots are not a target.
         let other = Event::File(FileEvent {
+            closed_file: None,
             at: now,
             process: proc_named(5, Some(1), "/bin/cp", "com.apple.cp"),
             path: "/Users/me/Steuern/1.pdf".into(),
@@ -2919,6 +2951,8 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec!["10.0.0.5:443".into()],
                 enforce: false,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -2970,6 +3004,8 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -3019,6 +3055,8 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -3054,6 +3092,8 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -3087,6 +3127,8 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: false,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -3143,6 +3185,8 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -3187,6 +3231,8 @@ mod tests {
                 path: "/w/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..cfg()
         };
@@ -4266,6 +4312,8 @@ mod tests {
                 path: r"\\fs-01\GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             min_bytes_out: 1000,
             ..Default::default()
@@ -4356,6 +4404,7 @@ mod tests {
 
     fn exec(p: ProcessRef, bin: &str, argv: &str, at: DateTime<Utc>) -> Event {
         Event::File(FileEvent {
+            closed_file: None,
             at,
             process: p,
             path: bin.into(),
@@ -4495,6 +4544,7 @@ mod tests {
             direction: direction.into(),
             verdict: "block".into(),
             blocked,
+            upstream: None,
             model: Some("m".into()),
             origin: Some("web_extract".into()),
             rules: rules.iter().map(|r| r.to_string()).collect(),
@@ -4553,6 +4603,22 @@ mod tests {
             ))
             .unwrap();
         assert_eq!(o.via.as_deref(), Some("LLM guard: 1 × prompt injection in the description of tool web_extract, rules retrieved_instruction_override, 1 refused, model m"));
+        let routed = Event::Guard(crate::event::GuardEvent {
+            at: Utc::now(),
+            direction: "output".into(),
+            verdict: "block".into(),
+            blocked: true,
+            upstream: Some("openrouter".into()),
+            model: Some("m".into()),
+            origin: None,
+            rules: vec!["agent_exfil_service".into()],
+            reason: None,
+        });
+        let r = c.ingest(&routed).unwrap();
+        assert_eq!(
+            r.via.as_deref(),
+            Some("LLM guard: 1 × the model's answer or tool call, rules agent_exfil_service, 1 refused, model m, route openrouter")
+        );
     }
 
     #[test]
@@ -4608,6 +4674,7 @@ mod tests {
 
     fn blocked(p: ProcessRef, path: &str, at: DateTime<Utc>) -> Event {
         Event::Blocked(FileEvent {
+            closed_file: None,
             at,
             process: p,
             path: path.into(),

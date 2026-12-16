@@ -32,6 +32,7 @@ mod audit;
 mod investigate;
 mod keys;
 mod notify;
+pub(crate) mod quarantine;
 mod release;
 mod reputation;
 mod rules;
@@ -71,6 +72,8 @@ pub fn router(state: Shared, extra: Router<Shared>) -> Router {
             "/api/account/passkeys/{id}",
             delete(account::delete_passkey),
         )
+        .route("/api/quarantine", get(quarantine::list))
+        .route("/api/quarantine/{agent}/{entry}", post(quarantine::queue))
         .route("/api/overview", get(alerts::overview))
         .route("/api/alerts", get(alerts::alerts))
         .route("/api/alerts/count", get(alerts::alert_count))
@@ -644,7 +647,12 @@ mod tests {
     async fn viewer_can_monitor_but_cannot_read_administration(pool: sqlx::PgPool) {
         let viewer = test_session(&pool, "viewer").await;
         let admin = test_session(&pool, "admin").await;
-        let app = router(test_app(pool), Router::new());
+        let state = test_app(pool);
+        state.release.lock().unwrap().server_update = Some("1.2.3".into());
+        let app = router(state, Router::new());
+        let overview = |cookie| get(&app, "/api/overview", cookie);
+        assert!(response_json(overview(&viewer).await).await["server_update"].is_null());
+        assert_eq!(response_json(overview(&admin).await).await["server_update"], "1.2.3");
         for path in [
             "/api/me",
             "/api/overview",
@@ -665,7 +673,9 @@ mod tests {
         let mut exposed = Vec::new();
         for path in [
             "/api/audit",
+            "/api/quarantine",
             "/api/settings",
+            "/api/release",
             "/api/notifications",
             "/api/tokens",
             "/api/keys",
@@ -697,6 +707,221 @@ mod tests {
             exposed.is_empty(),
             "viewer can read administration: {}",
             exposed.join(", ")
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn windows_quarantine_uses_the_admin_queue_and_preserves_policy(pool: sqlx::PgPool) {
+        use crate::state::PeerCert;
+        let admin = test_session(&pool, "admin").await;
+        let st = test_app(pool.clone());
+        let ui = router(st.clone(), Router::new());
+        let cookie = ("cookie", admin.as_str());
+        let mut rule = json!({"name":"Strict","path":r"C:\Finance","strict":true,"enforce":true});
+        let created =
+            response_json(send(&ui, "POST", "/api/rules", cookie, rule.clone()).await).await;
+        assert_eq!(created["windows_copy"], "delete", "legacy API default");
+        let path = format!("/api/rules/{}", created["id"].as_str().unwrap());
+        for action in ["quarantine", "report", "delete", "quarantine"] {
+            rule["windows_copy"] = json!(action);
+            let saved = response_json(send(&ui, "PUT", &path, cookie, rule.clone()).await).await;
+            assert_eq!(saved["windows_copy"], action);
+        }
+        rule.as_object_mut().unwrap().remove("windows_copy");
+        let edited = response_json(send(&ui, "PUT", &path, cookie, rule).await).await;
+        assert_eq!(
+            edited["windows_copy"], "quarantine",
+            "an old editor must preserve the action"
+        );
+
+        let id = Uuid::new_v4();
+        let cert = "e".repeat(64);
+        sqlx::query(
+            "INSERT INTO agents (id,name,kind,version,cert_fingerprint,cert_not_after)
+            VALUES ($1,'Win','windows_client','test',$2,now()+interval '1 day')",
+        )
+        .bind(id)
+        .bind(&cert)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let peer = crate::agent::router(st).layer(Extension(PeerCert(cert)));
+        let now = Utc::now();
+        let entry = format!("7-{}", now.timestamp_nanos_opt().unwrap());
+        let owner = "S-1-5-21-123-456-789-1001";
+        let page = json!({"inventory":{"entries":[{
+            "id":entry,"original":r"C:\out\file.txt","owner_sid":owner,
+            "alert_id":7,"quarantined_at":now,"size":10,"record_sha256":"f".repeat(64)
+        }]}});
+        let route = "/agent/quarantine";
+        let dummy = ("x-test", "1");
+        assert_eq!(
+            send(&peer, "POST", route, dummy, page.clone())
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let list = "/api/quarantine";
+        let rows = response_json(get(&ui, list, &admin).await).await;
+        assert_eq!(rows[0]["kind"], "windows_client");
+        assert_eq!(rows[0]["metadata"]["owner_sid"], owner);
+        let order = json!({"action":"restore","revision":rows[0]["revision"]});
+        assert_eq!(
+            send(&ui, "POST", &format!("{list}/{id}/{entry}"), cookie, order)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        let reply = response_json(send(&peer, "POST", route, dummy, page).await).await;
+        let cmd = &reply["commands"][0];
+        assert_eq!(cmd["entry_id"], entry);
+        assert!(cmd.get("original").is_none());
+        let outcome = json!({"results":[{"command":cmd,"success":false,"message":"File exists"}]});
+        assert_eq!(
+            send(&peer, "POST", route, dummy, outcome).await.status(),
+            StatusCode::OK
+        );
+        let rows = response_json(get(&ui, list, &admin).await).await;
+        assert_eq!(rows[0]["result"], "failed");
+        assert_eq!(rows[0]["message"], "File exists");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn quarantine_binds_requests_and_receipts_to_the_agent(pool: sqlx::PgPool) {
+        use crate::state::PeerCert;
+        let admin = test_session(&pool, "admin").await;
+        let viewer = test_session(&pool, "viewer").await;
+        let state = test_app(pool.clone());
+        let ui = router(state.clone(), Router::new());
+        let peer = |fp: &str| {
+            crate::agent::router(state.clone()).layer(Extension(PeerCert(fp.repeat(64))))
+        };
+        let agent = Uuid::new_v4();
+        for (id, key, kind) in [
+            (agent, "a", "linux"),
+            (Uuid::new_v4(), "b", "linux"),
+            (Uuid::new_v4(), "c", "windows_server"),
+        ] {
+            sqlx::query(
+                "INSERT INTO agents (id,name,kind,version,cert_fingerprint,cert_not_after)
+                VALUES ($1,$2,$3,'test',$4,now()+interval '1 day')",
+            )
+            .bind(id)
+            .bind(key)
+            .bind(kind)
+            .bind(key.repeat(64))
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let linux = peer("a");
+        let endpoint = "/agent/quarantine";
+        let list = "/api/quarantine";
+        let now = Utc::now();
+        let entry = format!("42-{}", now.timestamp_nanos_opt().unwrap());
+        let path = format!("{list}/{agent}/{entry}");
+        let inventory = json!({"inventory":{"entries":[{
+            "id":entry,"original":"/srv/copy","uid":1,"gid":2,"size":17,
+            "alert_id":42,"quarantined_at":now,"record_sha256":"d".repeat(64)
+        }]}});
+        let post = |app: Router, url: String, cookie: String, data| async move {
+            send(&app, "POST", &url, ("cookie", &cookie), data).await
+        };
+        let exchange = |app: &Router, data| post(app.clone(), endpoint.into(), String::new(), data);
+        assert_eq!(
+            exchange(&crate::agent::router(state.clone()), inventory.clone())
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            exchange(&peer("c"), inventory.clone()).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            exchange(&linux, inventory.clone()).await.status(),
+            StatusCode::OK
+        );
+        // A partial scan ending before this entry, and a malformed
+        // subsequent page, must both leave the existing entry alone.
+        let partial = json!({"inventory":{"through":"1-1","entries":[]}});
+        assert_eq!(exchange(&linux, partial).await.status(), StatusCode::OK);
+        let mut invalid = inventory.clone();
+        invalid["inventory"]["after"] = json!(entry);
+        assert_eq!(
+            exchange(&linux, invalid).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        let rows = response_json(get(&ui, list, &admin).await).await;
+        assert_eq!(rows[0]["metadata"]["original"], "/srv/copy");
+        let request = json!({"revision":rows[0]["revision"],"action":"restore"});
+        let order = |cookie: &str, data| post(ui.clone(), path.clone(), cookie.into(), data);
+        assert_eq!(
+            order(&viewer, request.clone()).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            order(&admin, request.clone()).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            order(&admin, request.clone()).await.status(),
+            StatusCode::CONFLICT
+        );
+        let command =
+            response_json(exchange(&linux, inventory.clone()).await).await["commands"][0].clone();
+        assert_eq!(command["action"], "restore");
+        let result = json!({"results":[{"command":command,"success":true}]});
+        assert_eq!(
+            exchange(&peer("b"), result.clone()).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            response_json(exchange(&linux, inventory.clone()).await).await["commands"][0],
+            command
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                exchange(&linux, result.clone()).await.status(),
+                StatusCode::OK
+            );
+        }
+        let rows = response_json(get(&ui, list, &admin).await).await;
+        assert_eq!(rows[0]["result"], "restored");
+        assert_eq!(order(&admin, request).await.status(), StatusCode::CONFLICT);
+        let delete = json!({"revision":rows[0]["revision"],"action":"delete"});
+        assert_eq!(order(&admin, delete).await.status(), StatusCode::OK);
+        let next =
+            response_json(exchange(&linux, inventory.clone()).await).await["commands"][0].clone();
+        assert_eq!(next["action"], "delete");
+        // Deletion succeeded on disk but the reply was lost. The agent
+        // must receive the original order again to return its receipt.
+        let empty = json!({"inventory":{"entries":[]}});
+        assert_eq!(
+            response_json(exchange(&linux, empty).await).await["commands"][0],
+            next
+        );
+        let done = json!({"results":[{"command":next,"success":true}]});
+        assert_eq!(exchange(&linux, done).await.status(), StatusCode::OK);
+        assert_eq!(
+            exchange(&linux, inventory.clone()).await.status(),
+            StatusCode::OK
+        );
+        assert_eq!(response_json(get(&ui, list, &admin).await).await, json!([]));
+        let events: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE action LIKE 'quarantine_%'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(events, 4);
+        sqlx::query("UPDATE agents SET revoked_at=now() WHERE id=$1")
+            .bind(agent)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            exchange(&linux, inventory).await.status(),
+            StatusCode::FORBIDDEN
         );
     }
 
@@ -1141,6 +1366,7 @@ mod tests {
         let app = router(test_app(pool.clone()), Router::new());
 
         let mut set = response_json(get(&app, "/api/settings", &admin).await).await;
+        assert_eq!(set["release_auto_fetch"], false);
         // Away from the defaults, every field to a value of its own. The
         // secrets stay out of it: they deliberately never come back. Likewise
         // what the server merely *reports* and does not accept: `…_set`,

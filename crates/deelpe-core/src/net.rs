@@ -125,6 +125,23 @@ impl Client {
         resp.json().await.context("answer")
     }
 
+    pub async fn quarantine(
+        &self,
+        sync: &crate::quarantine::Sync,
+    ) -> Result<Option<crate::quarantine::Reply>> {
+        let response = self
+            .http
+            .post(format!("{}/agent/quarantine", self.url))
+            .json(sync)
+            .send()
+            .await?;
+        // A pre-quarantine server still accepts the ordinary report.
+        if response.status() == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Ok(Some(response.error_for_status()?.json().await?))
+    }
+
     /// The agent program that the central server keeps ready for **this**
     /// agent. Which platform is meant is decided by the central server from
     /// the certificate — the agent does not say it, and so cannot fetch

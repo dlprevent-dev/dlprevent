@@ -99,8 +99,9 @@ belongs in the list, comma-separated. More does no harm.
 
 ### Option A: Docker Compose (recommended)
 
-Needs Docker with the Compose plugin on the server. It builds from the repo;
-Compose brings Postgres along.
+Needs Docker with the Compose plugin on the server. Compose brings Postgres
+along. The default builds locally. To use the published server image instead,
+see [Updating](#updating).
 
 ```bash
 git clone <repo> /opt/dlp && cd /opt/dlp
@@ -297,17 +298,36 @@ Migrations run at startup on their own; there is no path back to an older
 version. Back up first.
 
 ```bash
-# Docker
-cd /opt/dlp && git pull && docker compose up -d --build
+# Docker, building from the release branch with DEELPE_SERVER_IMAGE unset
+cd /opt/dlp && git pull --ff-only && docker compose up -d --build --no-deps server
 
 # .deb
 sudo apt install ./deelpe-server_<new>.deb && sudo systemctl restart deelpe-server
 ```
 
-Agents do not have to be updated at the same time; the wire format carries a
-version and older agents keep reporting.
+**Prebuilt Docker image.** Use the Compose file that supports
+`DEELPE_SERVER_IMAGE`. Set it in `.env` to
+`ghcr.io/dlprevent-dev/dlprevent:latest` or pin a published tag such as
+`ghcr.io/dlprevent-dev/dlprevent:v0.3.0`. Change a pinned tag for each
+upgrade. Private packages require a registry login with read access.
 
-The dashboard's footer names the version that is running. If it still shows
+```bash
+# First install with the prebuilt image
+docker compose pull && docker compose up -d --no-build
+
+# Later upgrades, after backing up, with the database already running
+docker compose pull server && docker compose up -d --no-build --no-deps server
+docker compose logs --tail=50 server
+```
+
+With release checks enabled, administrators see newer server versions under
+*Overview → Central server*. The notice compares the configured repository's
+latest stable tag to the running version. Check that the image build has
+finished and the tag is available before upgrading. The host runs the update
+commands. The dashboard has no access to the Docker socket.
+
+Older agents keep reporting while you upgrade the server.
+*Overview → Central server* shows the running version. If it still shows
 the old one — or `git pull` stops with *divergent branches* on a checkout from
 before 2026-09-30 — see
 [TROUBLESHOOTING.md → Central server](TROUBLESHOOTING.md#central-server).
@@ -739,6 +759,74 @@ Microsoft. An upload out of a strict folder in Chrome or Edge is reported
 afterwards, not blocked — see the connector section in
 [SERVER.md](SERVER.md).
 
+### Windows copy actions
+
+Upgrade the central server and web UI first (migration 0028), then the
+Windows **workstation** agent. File servers continue to monitor access.
+In **Rules**, edit a strict folder, enable **Enforce** and choose **Windows
+workstation copies after the write**. The Linux setting is independent.
+
+| Choice | Windows workstation behaviour |
+| --- | --- |
+| Report only | Raise the alert and leave the file and its permissions alone. |
+| Quarantine | Try to retain the denied copy in a private vault. If the checks fail the original stays in place. |
+| Delete permanently | Use the existing lock and delete action. There is no recovery command. |
+
+New dashboard rules start on Report only. Existing enforced rules retain
+Delete. A legacy API request that **creates** an enforced rule without
+`windows_copy` retains the old deletion behaviour. When editing, an omitted
+field preserves the current choice. API values are `report`, `quarantine`
+and `delete`.
+
+**Mixed versions.** Once they receive a Report or Quarantine rule, older
+workstations report it without enforcing the copy, network or browser
+restrictions for that rule. Updated workstations keep the network cage
+and browser controls independent of the copy action. An offline machine
+continues to use its last received policy, which may still specify Delete.
+Check agent versions and allow a check-in before testing.
+
+The agent tries to reopen the file referenced during event processing for
+up to ten seconds, with up to eight captures at a time. It requires a
+same-name copy to local NTFS, access to read and remove it, and verifiable
+local rule roots. UNC destinations, directory junctions, hard links,
+alternate data streams, encrypted files and files still in use can lead to
+an alert without removal. Quarantine never falls back to permanent deletion.
+Event tracing delivers names after the write. Replacement before the
+sensor opens the file remains a limitation. Test backup tools and large
+copies before rollout. Linux executable exemptions apply only to Linux.
+
+The private vault at `C:\ProgramData\deelpe\quarantine` allows SYSTEM,
+administrators and the service account. Keep it outside protected trees
+and provide space for the copies. The agent records the owner SID, access
+list, original path, directory identity, size, timestamps and local alert
+ID. File contents and the access list stay on the workstation. Resetting
+a non-persistent desktop can discard the vault.
+
+To release a file, open **Monitoring → Quarantine** as an administrator.
+Check the Windows agent, path, owner SID and alert. Choose **Restore**
+and confirm. The original directory must still exist on the same volume.
+Restore refuses to overwrite and reapplies the stored DACL and modification
+time. The restored file is owned by the creating service or its default
+owner. The original SID is shown for reference. Verify the restored file
+before choosing **Permanently delete** to remove just the vault copy.
+Offline orders wait for check-in. **System → Audit log** records the request
+and result. Use the dashboard for Windows restore. The local `deelpe restore`
+command is for Linux.
+
+**Validation status.** The Windows x64 binary and NTFS test were cross-built.
+Server tests and dashboard checks used a test database. Native Windows
+capture and restore still need verification. On a Windows test workstation
+with the GNU Rust target, run the following in the repository.
+
+```powershell
+cargo test --locked -p deelpe-winagent --target x86_64-pc-windows-gnu ntfs_capture_restore_replay_and_permanent_removal
+```
+
+Then use a disposable strict folder and a same-name copy in a second
+folder. Check the denied alert, test offline restore and verify the file
+hash. Repeat restore with the destination occupied and confirm it fails.
+Delete the retained entry and verify the restored file still exists.
+
 ### Updating
 
 Run this from any directory, not from `C:\Program Files\deelpe` — a shell
@@ -889,6 +977,29 @@ with it and idle until there is something to read — green in `deelpe status`
 either way. What to install beside it, and how to harden the AI agent
 itself: [HERMES.md](HERMES.md).
 
+### Linux VM checks
+
+On 2026-12-15 we ran the same ARM64 agent (0.2.0, source 3328b90) in
+three Lima VMs. The Debian 12 build needed glibc 2.34 and started on all
+three. We first installed the deb on Ubuntu and its binary and unit on
+Rocky. We repeated the checks with the completed deb and RPM. Both shipped
+the same agent (SHA-256
+`995b70694c8a494cac1ff0b7a8763271973645d3e873d413fc97fad81d42a8e4`).
+
+| Guest | Kernel | glibc | systemd start | cp alert | TCP cage | Open guard |
+|---|---|---|---|---|---|---|
+| Ubuntu 22.04.5 | 5.15.0-203-generic | 2.35 | pass | pass | pass | pass |
+| Ubuntu 24.04.5 | 6.8.0-147-generic | 2.39 | pass | pass | pass | pass |
+| Rocky Linux 9.9, SELinux enforcing | 5.14.0-741.22.1.el9_9 | 2.34 | pass | pass | pass | pass |
+
+Run `sudo bash scripts/test-agent-vm.sh` on a fresh, disposable VM with
+the package installed and Python 3 available. It checks that a same-name
+copy generates a denied alert and survives under a legacy rule, a local TCP
+listener becomes unreachable to the reader, and a guarded open fails.
+The script restarts the service and writes temporary test policy. These
+results cover ARM64 and Rocky as the EL9 comparison. Repeat on x86-64 and
+on Red Hat Enterprise Linux itself before claiming those platforms.
+
 ### Building the package
 
 ```bash
@@ -925,7 +1036,31 @@ The usual reason is a container or an image build, where
 `/usr/sbin/policy-rc.d` suppresses service starts. On an ordinary host that
 file does not exist.
 
-On any other distribution the same binary works on its own:
+### RPM for Enterprise Linux 9
+
+Build the deb as above. On an EL9 builder of the same architecture with
+`rpm-build binutils cpio` installed, put the extracted
+`dist/deelpe-linux-arm64` or `dist/deelpe-linux-amd64` in the same checkout.
+Run `scripts/build-agent-rpm.sh` (optional argument is the release number,
+default 1). It checks the packaged binary byte for byte for dashboard updates.
+Sign the RPM with your distribution key before rollout.
+
+```bash
+sudo dnf install ./dist/deelpe-0.2.0-1.el9.aarch64.rpm
+systemctl is-active deelpe
+sudo dnf upgrade ./dist/deelpe-0.2.0-2.el9.aarch64.rpm
+sudo dnf remove deelpe
+```
+
+The RPM requires iproute, nftables and sqlite-libs. Installation enables and
+starts the service. Upgrade restarts a running service. Removal disables and
+stops it and retains configuration and state. On Rocky 9.9 ARM64 with
+SELinux enforcing, `scripts/test-agent-rpm.sh` passed the VM checks and the
+install, release 1 to 2 upgrade and removal sequence with 0.2.0.
+
+### Manual installation
+
+To install the binary directly on a compatible distribution:
 
 ```bash
 sudo install -m 755 deelpe /usr/local/bin/deelpe
@@ -987,11 +1122,9 @@ sleep 5 && deelpe alerts              # → one alert, verdict "inbound"
 **`touch` and `mkdir` produce nothing, and that is not a fault.** fanotify
 reports a write when a byte is written; `touch` creates an empty file
 without writing one, so no event comes into being at all. Directories are
-deliberately not reported either — browsing a folder carries nothing out. A
-`mv` from elsewhere on the same filesystem is invisible for the same reason:
-the content never moves, and the file keeps its creation time (see
-`deelpe_core::inbound`, which names that ceiling on all three platforms).
-Test with content, or with `cp`.
+deliberately not reported either. Browsing a folder carries nothing out.
+A file moved across a protected boundary on the same filesystem can
+generate a separate rename event. Test ordinary writes with content or `cp`.
 
 Measured on 2026-09-12: `mkdir` and `touch` → nothing, `echo … >` and `cp`
 → an `inbound` alert within three seconds.
@@ -1032,11 +1165,11 @@ the correlator follows a process and its children, not its brothers.
 | Bytes sent per process | ✅ TCP, out of `tcp_info` | ✅ TCP and UDP |
 | Upload over QUIC/HTTP/3 | ❌ no byte counter in the kernel for UDP | ✅ |
 | A connection that opens and closes between two polls | ❌ (as on the Mac) | ✅ |
-| Rename, hard link as such | ❌ (a copy still shows as read + write) | ✅ |
+| Rename / hard link as such | Rename where FAN_RENAME works / no hard-link event | ✅ |
 | Mounted CIFS/NFS share | depends on the kernel | ✅ |
 | Network cage (strict folder with enforce) | ✅ nftables + cgroup v2 | ✅ WFP |
 | Killing the sender | ❌ (nowhere, since 2026-09-09) | ❌ |
-| USB / external volume | ❌ | ✅ |
+| USB / external volume | Removable block devices and USB disks identified in sysfs | ✅ |
 
 **How a Linux process is identified, and what the learning phase does with
 it.** macOS has Apple's signature and Windows has a verified code signature;
@@ -1051,6 +1184,121 @@ its job — a changed binary is a different program — but expect a burst of
 Whether a share was covered is not a guess: the first log line after every
 start names the filesystems that took a mark (`journalctl -u deelpe`). A
 protected folder on a filesystem missing from that list is not watched.
+
+### Linux moves and removable storage
+
+The separate **FAN_RENAME** sensor probes the running kernel and filesystems
+by requesting real marks. Check `deelpe status`, dashboard sensor health
+and the `FAN_RENAME active on` line in `/var/lib/deelpe/agent.log`.
+If no marks succeed the sensor reports unavailable and the other sensors
+keep running. A green sensor means at least one filesystem accepted a mark.
+[Linux added FAN_RENAME in 5.17 and backported it to some older kernels](https://man7.org/linux/man-pages/man2/fanotify_mark.2.html).
+
+A same-filesystem file move out of a protected tree reports both names.
+The agent leaves the moved file in place even under a delete rule.
+Both parents must be resolvable by file handle. Unsupported mounts, stale
+parents, non-UTF-8 names, hidden targets and queue overflow can lose events.
+Bind aliases can change which path is reported. A directory move does not
+generate a list of the files below it. A cross-filesystem move is a copy
+and removal, so normal copy detection and policy can apply.
+
+Linux checks mountinfo and sysfs at startup and every 30 seconds. A disk
+or partition with removable media or USB ancestry generates a volume
+destination (`Target::Volume`) when a reader writes there, even under a
+different filename. Device mapper, network shares and mounts outside the
+service namespace may hide the device. Events can be missed before a new
+mount is marked or misclassified briefly after removal.
+
+On the three ARM64 VMs above, `scripts/test-linux-moves.sh` verified a
+denied move alert and an intact target on each tested kernel, including
+the 5.14 and 5.15 builds. On Ubuntu 24.04 we also passed a mounted
+`scsi_debug` removable disk to the script and verified the volume field
+with a renamed copy. Physical USB hardware remains unverified.
+
+[Feasibility of earlier enforcement](LINUX-PREVENTION.md)
+
+### Linux copy actions
+
+Choose **Rules → Strict folder → Enforce → Linux copies after the write**.
+Existing rules keep **Report only**. Windows copy handling is independent.
+On an unmanaged agent the corresponding entry in the `strict` array is
+
+```json
+{"path":"/srv/finance","enforce":true,
+ "linux_copy":{"action":"quarantine","exempt_processes":["/usr/bin/rsync"]}}
+```
+
+Use `report`, `quarantine` or `delete`. Start with reporting. A process
+reading a strict file and writing a same-name file can be a backup job.
+Exempt each backup executable by its full resolved path, e.g. `/usr/bin/cp`.
+That exempts **all** invocations of that executable from copy removal for
+that rule. With exemptions configured, an unidentified writer is spared too.
+Alerts and network restrictions remain. The general `allow_processes` list
+does not exempt strict copies.
+
+Only a denied, modified copy closed by its writer is eligible. The agent
+retains the fanotify descriptor, checks the device, inode and link count
+and rejects protected paths and aliases. Linux removal still needs a name.
+The agent requires a root-controlled directory chain, a single full mount of
+the target filesystem (ext, XFS or tmpfs) and a regular file with one link. User-writable
+directories, bind aliases, unresolved protected roots and uncertain
+identities can therefore yield an alert without removal. Keep the quarantine
+outside all protected trees. The alert reason gives the outcome.
+
+Quarantine copies the data into `/var/lib/deelpe/quarantine/<entry>/`
+(root, 0700), syncs it and its JSON record before removing the original,
+including across filesystems. The record contains the original path, UID,
+GID, mode, modification and quarantine times, size and alert ID. Use the
+entry in the alert, e.g. `sudo deelpe restore 42-1797354688350647597`.
+Restore needs the original directory and filesystem support for
+`O_TMPFILE`. It never overwrites, retains the quarantine entry and restores
+ordinary permissions, owner and mtime. Special mode bits, ACLs and extended
+attributes are not restored. Review retained and incomplete entries as root.
+**Delete** has no recovery command. Neither action prevents the initial copy.
+
+On all three ARM64 guests, `scripts/test-linux-copy.sh` verified a real
+`cp`, the alert reason, restore, overwrite refusal, deletion, the backup
+exception and refusal to remove a copy through a bind mount. As with any
+root service, this assumes trusted administrators and a trusted kernel.
+The Linux [unlinkat interface](https://man7.org/linux/man-pages/man2/unlink.2.html)
+does not provide an atomic compare-inode-and-remove operation against a
+concurrent privileged actor.
+
+### Restore a Linux copy from the dashboard
+
+Upgrade the central server (including the web UI) and the enrolled Linux
+agent. The server applies migration 0027 on startup. Older agents can keep
+reporting alerts. They do not publish quarantine inventory or run commands.
+An updated agent can still report to an older server and use local restore.
+
+1. Sign in as an administrator and open **Monitoring → Quarantine**. Find
+   the original path or alert number. Check the agent, owner (UID and GID),
+   size and time. The alert link opens the central alert when available.
+2. Choose **Restore** and confirm. The agent recreates the file at its
+   original path using the same checks as `sudo deelpe restore <entry>`.
+   A protected destination, an unsafe directory or an existing file will
+   block restoration. Check **Failed** for the reason.
+3. Wait for **Restored** and verify the file. Restore keeps the vault copy.
+   To remove that copy, choose **Permanently delete** and confirm. This
+   cannot be undone. The restored file stays in place. A rule set to
+   **Delete permanently** bypasses quarantine and has no restore option.
+
+The page shows the last inventory received from each agent. The agent sends
+metadata over its client-authenticated connection, including existing valid
+entries, up to 100 per check-in. File contents stay on disk. Offline orders
+remain queued until check-in. Each agent takes up to eight orders at once.
+**System → Audit log** records the administrator's request and the agent's
+result separately. A local CLI restore retains the entry and does not
+generate a dashboard command result.
+
+The agent saves a receipt before acting. If interrupted, it returns the
+saved result on redelivery. If the result is uncertain, inspect the original
+path and vault on the agent before requesting another action. Review
+incomplete or unsafe entries locally as root.
+
+The dashboard workflow was verified in Chromium with an Ubuntu 24.04 ARM64
+VM, including a strict-folder `cp`, offline restore, byte comparison,
+overwrite refusal, permanent removal of the retained copy and audit entries.
 
 ### Network cage
 
@@ -1110,12 +1358,28 @@ guard refused is `denied`. Repeats of the same rules count up in one row for
 A guarded folder is refused before the first byte: the kernel holds every
 open in it until the service answers (fanotify permission events), and `cat`
 gets `Operation not permitted`. For what an agent must never read, not for a share
-people work in. Local only for now, in `/etc/deelpe/config.json`, then restart
-the service:
+people work in. In **Rules**, choose an absolute path and enable **Linux
+open guard**. Enter one command-line fragment per line. **An empty process
+list refuses every program except the agent.** This works independently
+of Strict and Enforce. Allow a report interval and up to 30 seconds for
+new directory marks. Pre-field agents ignore the guard and still watch
+the folder. Upgrade agents before relying on the refusal.
+
+The agent caches dashboard entries under `central_guarded` and keeps
+local entries under `guarded`. A refusal by any matching guard wins,
+including duplicate and nested paths. Disabling or removing a central
+rule only removes its own restriction. A temporary outage keeps the last
+policy. Removing enrollment releases central entries. Local edits go in
+`/etc/deelpe/config.json` and require a service restart:
 
 ```json
 "guarded": [{ "path": "/root/.ssh", "processes": ["/usr/local/lib/hermes-agent/"] }]
 ```
+
+On Ubuntu 24.04 ARM64 we saved an empty-list guard in the dashboard and
+verified that `cat` failed. Disabling it restored access while a local
+guard kept refusing opens. The pre-change agent accepted the new rule
+and continued reporting. On upgrade the same generation was fetched again.
 
 Which folders are worth it on an agent host: [HERMES.md](HERMES.md#guarded-folders).
 
@@ -1397,7 +1661,7 @@ single question: **who compiles**. Windows and macOS, that is: the Linux
 | Who builds | Route | Effort per version |
 |---|---|---|
 | Every installation itself, from the cloned repository | `scripts/publish-agent.sh` | one command, then the dashboard |
-| Nobody on site — the publisher builds once | release + *Fetch* | two clicks in the dashboard |
+| Nobody on site — the publisher builds once | signed release | *Check now* and *Fetch*, or automatic download |
 | By hand, one-off or to roll back | upload in the browser | file dialog |
 
 **The central server builds nothing itself, and that is deliberate.** It is a
@@ -1429,9 +1693,25 @@ distributes.
   (`owner/repo` for GitHub, or the full `https://` API address of your own
   Gitea) and the public signing key. The server fetches a release's files
   only from that same host — enter the Gitea under the name its `ROOT_URL`
-  uses, since that is the host its download links name. The central server then looks every six hours and says
-  on the agent page when there is a newer version; *Fetch* downloads it,
-  checks the signature and stores it. **Nothing is rolled out by that.**
+  uses, since that is the host its download links name. For official builds
+  use `dlprevent-dev/dlprevent`. The official Docker image includes the key.
+
+Under *Settings → Interfaces*, three switches control separate steps.
+All default to off.
+
+1. **Watch for server and agent releases** checks at server startup and
+   every six hours. *Agents → Check now* only refreshes the release details.
+2. **Fetch signed agents automatically** downloads available programs during
+   scheduled checks. It waits if the release is newer than the running server.
+   Each signed version must match the numeric release tag. The server retries
+   missing platforms on the next check and records attempts in the audit log
+   as `release_auto_fetch`. Manual *Fetch* can stage a release ahead of the
+   server upgrade.
+3. **Update agents from here** rolls out staged programs to supported Windows
+   and Linux devices on their next report. With all three switches on, a
+   compatible release can reach the fleet without confirmation. Leave the
+   third off to test individual devices with *Agents → Update*. The Mac ZIP
+   is available for installation. Update existing Macs manually or via MDM.
 
 If the repository is **private** — a self-hosted Gitea usually is, and a
 GitHub repository may well be — a **release access token** belongs in
@@ -1442,8 +1722,21 @@ address entered there.
 
 ### Publishing a new version
 
-One command on the development machine builds, signs and attaches both files
-to the release:
+For a full release, bump the workspace version and lockfile together,
+commit them and run `scripts/stage-release.sh` with the signing keys and
+Apple notarization settings described in the script. Attach the contents of
+`dist/v<version>/` to a draft GitHub release tagged `vX.Y.Z`. Publish once
+all files are present.
+
+Publishing a stable GitHub release triggers `.github/workflows/server-image.yml`.
+The tag must match `Cargo.toml`. The workflow publishes a Linux amd64/arm64
+image at `ghcr.io/<owner>/<repository>:vX.Y.Z`. Only the release GitHub lists
+as latest also gets the `latest` image tag. Allow Actions to write packages
+and check the package visibility after the first run if anonymous pulls are
+required. The workflow needs no agent signing key.
+
+For a Windows-only release, this command builds, signs and attaches the EXE
+and signature:
 
 ```bash
 scripts/release-agent.sh                    # GitHub, signed in with `gh auth login`

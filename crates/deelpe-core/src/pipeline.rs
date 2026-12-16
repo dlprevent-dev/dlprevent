@@ -31,9 +31,8 @@ use std::collections::BTreeSet;
 
 /// What an endpoint can actually use to stop a forbidden leak.
 ///
-/// Two adapters: the Mac service can stop a process, no more; the Windows
-/// workstation can additionally remove the copy. What is to be done is
-/// decided by [`crate::enforce::action_for`] the same way for both.
+/// Linux and Windows can remove copies. macOS reports them. The shared
+/// decision is made in [`crate::enforce::action_for`].
 /// `&self`, not `&mut self`: an intervention changes the world, not the
 /// adapter. No production impl needs the mutability — it only stood there
 /// because the test double keeps a record, and it can do that itself.
@@ -234,6 +233,8 @@ mod tests {
                 path: PathBuf::from("/GL"),
                 allow: vec![],
                 enforce,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..Default::default()
         }

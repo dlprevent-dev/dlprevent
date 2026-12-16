@@ -14,12 +14,9 @@
 //! signature, and it is checked against a key that does **not** come from
 //! the release.
 //!
-//! Only what a human triggers is fetched, and nothing at all is rolled out:
-//! `fetch` puts the file into the staging folder, no more. Who brings it
-//! onto the devices is decided afterwards as before — button on the agent
-//! or master switch (ADR 0004). A server that passes things through on its
-//! own from the network all the way to the workstation would be a path
-//! nobody can stop any more.
+//! Scheduled checks can optionally stage signed programs up to the running
+//! server version. Manual checks stay read-only. Rollout to the endpoints
+//! is controlled independently by the agent update switch or a per-agent order.
 
 use crate::state::Shared;
 use anyhow::{bail, Context, Result};
@@ -51,9 +48,12 @@ pub use deelpe_core::signing::BUILT_IN_PUBKEY;
 pub struct Status {
     pub checked_at: Option<DateTime<Utc>>,
     pub tag: Option<String>,
+    /// A stable release newer than the running server, without the tag prefix.
+    pub server_update: Option<String>,
+    pub auto_fetch_error: Option<String>,
     pub published_at: Option<DateTime<Utc>>,
     pub url: Option<String>,
-    /// Which programs the release brings along (`windows`, `mac`).
+    /// Platforms with a program and its detached signature.
     pub platforms: Vec<String>,
     /// Why it did not work. Shown in the dashboard, not only in the log: a
     /// server that has found nothing for weeks otherwise looks like one for
@@ -66,6 +66,10 @@ pub struct Status {
 #[derive(Debug, Deserialize)]
 pub struct Release {
     pub tag_name: String,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
     #[serde(default)]
     pub html_url: String,
     pub published_at: Option<DateTime<Utc>>,
@@ -153,16 +157,56 @@ pub async fn pubkey(st: &Shared) -> Result<Option<String>> {
         .filter(|k| !k.trim().is_empty()))
 }
 
-/// Credentials for a **private** repo. Empty means public.
-///
-/// Without them the channel stays limited to public releases: a self-hosted
-/// Gitea answers 404 for a private repo, and it does so for the files
-/// themselves too. The token only goes to the address that the operator
-/// entered.
-pub async fn token(st: &Shared) -> Result<Option<String>> {
-    Ok(crate::db::setting_str(&st.pool, "release_token")
-        .await?
-        .filter(|t| !t.trim().is_empty()))
+/// Read the repository and its credentials in one snapshot, including the
+/// switches that authorize unattended downloads.
+#[derive(PartialEq)]
+struct Source {
+    url: reqwest::Url,
+    token: Option<String>,
+    auto_fetch: bool,
+}
+
+impl Source {
+    async fn load(st: &Shared) -> Result<Self> {
+        let m = crate::db::settings_map(
+            &st.pool,
+            &[
+                "release_repo",
+                "release_token",
+                "release_check_enabled",
+                "release_auto_fetch",
+            ],
+        )
+        .await?;
+        let string = |k: &str| {
+            m.get(k)
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.trim().is_empty())
+        };
+        let on = |k: &str| m.get(k).and_then(|v| v.as_bool()).unwrap_or(false);
+        let repo =
+            string("release_repo").context("no repository configured — Settings, Interfaces")?;
+        Ok(Self {
+            url: latest_url(repo)?,
+            token: string("release_token").map(str::to_owned),
+            auto_fetch: on("release_check_enabled") && on("release_auto_fetch"),
+        })
+    }
+}
+
+/// Match the workspace release convention. A free-form tag can still be
+/// fetched manually, but can neither trigger an update nor enter a command.
+fn stable_version(tag: &str) -> Option<[u64; 3]> {
+    let v = tag.strip_prefix('v').unwrap_or(tag);
+    if !v.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+        return None;
+    }
+    parse_version(v)?.try_into().ok()
+}
+
+fn server_update(tag: &str, running: &str) -> Option<String> {
+    (stable_version(tag)? > stable_version(running)?)
+        .then(|| tag.strip_prefix('v').unwrap_or(tag).to_owned())
 }
 
 fn client(timeout: Duration) -> Result<reqwest::Client> {
@@ -224,25 +268,34 @@ pub fn latest_url(repo: &str) -> Result<reqwest::Url> {
     Ok(url)
 }
 
-/// Look at what is there. Changes nothing except the note in memory.
+/// The dashboard's "Check now" never stages files.
 pub async fn check(st: &Shared) -> Result<Status> {
-    let repo = crate::db::setting_str(&st.pool, "release_repo")
-        .await?
-        .unwrap_or_default();
-    if repo.trim().is_empty() {
-        bail!("no repository configured — Settings, Interfaces");
-    }
-    let url = latest_url(&repo)?;
-    let tok = token(st).await?;
-    let out = match fetch_latest(&url, tok.as_deref()).await {
-        Ok(r) => Status {
-            checked_at: Some(Utc::now()),
-            tag: Some(r.tag_name.clone()),
-            published_at: r.published_at,
-            url: (!r.html_url.is_empty()).then_some(r.html_url.clone()),
-            platforms: platforms_in(&r.assets),
-            error: None,
-        },
+    inspect(st, false, &client(DOWNLOAD_TIMEOUT)?).await
+}
+
+async fn inspect(st: &Shared, scheduled: bool, http: &reqwest::Client) -> Result<Status> {
+    let source = Source::load(st).await?;
+    let out = match fetch_latest(http, &source).await {
+        Ok(r) => {
+            let mut status = Status {
+                checked_at: Some(Utc::now()),
+                tag: Some(r.tag_name.clone()),
+                server_update: server_update(&r.tag_name, env!("CARGO_PKG_VERSION")),
+                published_at: r.published_at,
+                url: (!r.html_url.is_empty()).then_some(r.html_url.clone()),
+                platforms: platforms_in(&r.assets),
+                ..Status::default()
+            };
+            if scheduled && source.auto_fetch && !status.platforms.is_empty() {
+                // Use this exact metadata. A second /latest could already name
+                // a different release than the one we just compared.
+                if let Err(e) = auto_fetch(st, &source, &r, http).await {
+                    tracing::warn!("automatic release fetch: {e:#}");
+                    status.auto_fetch_error = Some(format!("{e:#}"));
+                }
+            }
+            status
+        }
         // The last good find stays in place, only the error is added to it.
         // Otherwise a single hiccup in name resolution turns "v2 is ready"
         // into a bare error message: button and link disappear and only come
@@ -269,11 +322,15 @@ pub async fn check(st: &Shared) -> Result<Status> {
 /// sends a few kilobytes, a Gitea with many assets more.
 const MAX_METADATA: u64 = 2 * 1024 * 1024;
 
-async fn fetch_latest(url: &reqwest::Url, token: Option<&str>) -> Result<Release> {
-    let resp = auth(client(API_TIMEOUT)?.get(url.clone()), token)
-        .send()
-        .await
-        .with_context(|| format!("asking {url}"))?;
+async fn fetch_latest(http: &reqwest::Client, source: &Source) -> Result<Release> {
+    let url = &source.url;
+    let resp = auth(
+        http.get(url.clone()).timeout(API_TIMEOUT),
+        source.token.as_deref(),
+    )
+    .send()
+    .await
+    .with_context(|| format!("asking {url}"))?;
     let status = resp.status();
     // The description is read under a cap too, not only the program: it is
     // the same foreign peer, and an endless JSON body fills memory long
@@ -290,31 +347,108 @@ async fn fetch_latest(url: &reqwest::Url, token: Option<&str>) -> Result<Release
                 .collect::<String>()
         );
     }
-    serde_json::from_slice(&body).context("the answer is not a release")
+    let rel: Release = serde_json::from_slice(&body).context("the answer is not a release")?;
+    if rel.draft || rel.prerelease {
+        bail!("the latest release is a draft or prerelease");
+    }
+    Ok(rel)
 }
 
-/// Fetch the programs of the latest release, verify them and put them into
-/// the staging folder. Returns which platforms were renewed.
-///
-/// **Nothing is rolled out.** Afterwards the file lies where an upload
-/// lands too; it reaches the devices only once someone presses the button.
+/// Manual Fetch continues to allow staging ahead of a server upgrade.
 pub async fn fetch(st: &Shared) -> Result<(String, Vec<String>, Vec<String>)> {
+    let _guard = st.release_fetch.lock().await;
+    let source = Source::load(st).await?;
+    let http = client(DOWNLOAD_TIMEOUT)?;
+    let rel = fetch_latest(&http, &source).await?;
+    let (done, failed) = stage(st, &source, &rel, &http, None, Vec::new()).await?;
+    st.release.lock().unwrap().auto_fetch_error = None;
+    Ok((rel.tag_name, done, failed))
+}
+
+async fn auto_fetch(
+    st: &Shared,
+    source: &Source,
+    rel: &Release,
+    http: &reqwest::Client,
+) -> Result<()> {
+    let version =
+        stable_version(&rel.tag_name).context("automatic fetch requires a vX.Y.Z release")?;
+    let running = stable_version(env!("CARGO_PKG_VERSION")).context("unknown server version")?;
+    if version > running {
+        return Ok(());
+    }
+    let _guard = st.release_fetch.lock().await;
+    let m = crate::db::settings_map(
+        &st.pool,
+        &["release_installed_tag", "release_installed_platforms"],
+    )
+    .await?;
+    let installed = m
+        .get("release_installed_tag")
+        .and_then(|v| v.as_str())
+        .and_then(stable_version);
+    if installed.is_some_and(|v| v > version) {
+        return Ok(());
+    }
+    // Retry missing platforms after partial success, without downloading
+    // successful ones every six hours or undoing a deliberate removal.
+    let mut previous = Vec::new();
+    if installed == Some(version) {
+        if let Some(platforms) = m
+            .get("release_installed_platforms")
+            .and_then(|v| v.as_array())
+        {
+            previous.extend(
+                platforms
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned)),
+            );
+        }
+    }
+    if platforms_in(&rel.assets)
+        .iter()
+        .all(|p| previous.contains(p))
+    {
+        return Ok(());
+    }
+    let result = stage(st, source, rel, http, Some(version), previous).await;
+    let detail = match &result {
+        Ok((done, failed)) => {
+            serde_json::json!({"tag": rel.tag_name, "platforms": done, "refused": failed})
+        }
+        Err(e) => serde_json::json!({"tag": rel.tag_name, "error": format!("{e:#}")}),
+    };
+    crate::db::audit(
+        &st.pool,
+        crate::db::Actor::SYSTEM,
+        "release_auto_fetch",
+        detail,
+    )
+    .await;
+    let (_, failed) = result?;
+    if !failed.is_empty() {
+        bail!("{}", failed.join("; "));
+    }
+    Ok(())
+}
+
+async fn stage(
+    st: &Shared,
+    source: &Source,
+    rel: &Release,
+    http: &reqwest::Client,
+    expected: Option<[u64; 3]>,
+    previous: Vec<String>,
+) -> Result<(Vec<String>, Vec<String>)> {
     let Some(key) = pubkey(st).await? else {
         bail!("no signing key configured — without it nothing from the network is trusted");
     };
-    let repo = crate::db::setting_str(&st.pool, "release_repo")
-        .await?
-        .unwrap_or_default();
-    if repo.trim().is_empty() {
-        bail!("no repository configured — Settings, Interfaces");
-    }
-    let url = latest_url(&repo)?;
-    let tok = token(st).await?;
-    let rel = fetch_latest(&url, tok.as_deref()).await?;
-    let http = client(DOWNLOAD_TIMEOUT)?;
     let mut done = Vec::new();
     let mut failed: Vec<String> = Vec::new();
     for (platform, file_name) in crate::binaries::known() {
+        if previous.iter().any(|p| p == platform) {
+            continue;
+        }
         let Some((asset, sig)) = assets_for(&rel.assets, file_name) else {
             continue;
         };
@@ -325,7 +459,7 @@ pub async fn fetch(st: &Shared) -> Result<(String, Vec<String>, Vec<String>)> {
         // already in the staging folder by then — and with the master
         // switch on it was distributed as well —, while the answer reported
         // an error and nobody knew what now applied.
-        match one(&http, asset, sig, &url, &key, st, platform, tok.as_deref()).await {
+        match one(http, asset, sig, source, &key, st, platform, expected).await {
             Ok(n) => {
                 tracing::info!(platform, tag = %rel.tag_name, bytes = n, "agent program fetched from the release and verified");
                 done.push(platform.to_string());
@@ -345,11 +479,12 @@ pub async fn fetch(st: &Shared) -> Result<(String, Vec<String>, Vec<String>)> {
     // The version applies to what was really fetched. Without the platforms
     // next to it the card claimed "v2 is what you have" while the Mac bundle
     // still came from v1.
+    let installed: Vec<_> = previous.iter().chain(&done).collect();
     crate::db::set_settings(
         &st.pool,
         &[
             ("release_installed_tag", serde_json::json!(rel.tag_name)),
-            ("release_installed_platforms", serde_json::json!(done)),
+            ("release_installed_platforms", serde_json::json!(installed)),
         ],
     )
     .await?;
@@ -357,29 +492,23 @@ pub async fn fetch(st: &Shared) -> Result<(String, Vec<String>, Vec<String>)> {
         // Not an error — something was fetched —, but it must not get lost.
         tracing::warn!(tag = %rel.tag_name, "some assets of the release were refused: {}", failed.join("; "));
     }
-    Ok((rel.tag_name, done, failed))
+    Ok((done, failed))
 }
 
-/// Download, but no more than `cap`.
-///
-/// The size from the Git server's answer is a **claim** by that same
-/// server, the one whose file we are precisely not believing. Whoever
-/// checks it up front and then reads without a brake has checked nothing at
-/// all: a peer that says "four megabytes" and then sends endlessly fills
-/// the server's memory. That is why it is read in chunks and aborted when
-/// it goes over.
 /// One artifact: download, verify, store. Returns its size.
 #[allow(clippy::too_many_arguments)]
 async fn one(
     http: &reqwest::Client,
     asset: &Asset,
     sig: &Asset,
-    repo: &reqwest::Url,
+    source: &Source,
     key: &str,
     st: &Shared,
     platform: &str,
-    token: Option<&str>,
+    expected: Option<[u64; 3]>,
 ) -> Result<usize> {
+    let repo = &source.url;
+    let token = source.token.as_deref();
     // The announced size only saves a futile download.
     if asset.size > MAX_ASSET {
         bail!(
@@ -397,6 +526,14 @@ async fn one(
     // delivered.
     let version = verify_release(&bytes, &sig_text, key, &asset.name)
         .context("does not carry a valid signature from the configured key")?;
+    if let Some(expected) = expected {
+        if stable_version(&version) != Some(expected) {
+            bail!("signed version {version} does not match the release tag");
+        }
+        if Source::load(st).await? != *source || pubkey(st).await?.as_deref() != Some(key) {
+            bail!("release settings changed during automatic fetch");
+        }
+    }
     crate::binaries::install_signed(st, platform, &bytes, &version, &sig_text).await?;
     Ok(bytes.len())
 }
@@ -453,7 +590,7 @@ async fn read_capped(mut resp: reqwest::Response, cap: u64) -> Result<Vec<u8>> {
 }
 
 /// Look by itself, so that the dashboard says there is something new
-/// without anyone having to ask for it. This fetches nothing.
+/// without anyone having to ask for it. Staging needs a separate opt-in.
 pub async fn run(state: Shared, stop: tokio_util::sync::CancellationToken) -> Result<()> {
     loop {
         let on = crate::db::setting_bool(&state.pool, "release_check_enabled", false)
@@ -462,7 +599,7 @@ pub async fn run(state: Shared, stop: tokio_util::sync::CancellationToken) -> Re
         if on {
             // `check` logs by itself what it did or did not find; what
             // remains here is only what went wrong before the query.
-            if let Err(e) = check(&state).await {
+            if let Err(e) = inspect(&state, true, &client(DOWNLOAD_TIMEOUT)?).await {
                 tracing::warn!("release check not attempted: {e:#}");
             }
         }
@@ -477,6 +614,180 @@ pub async fn run(state: Shared, stop: tokio_util::sync::CancellationToken) -> Re
 mod tests {
     use super::*;
     use deelpe_core::signing::{statement, verify};
+
+    #[test]
+    fn only_a_newer_stable_server_is_advertised() {
+        assert_eq!(server_update("v0.10.0", "0.9.9").as_deref(), Some("0.10.0"));
+        assert_eq!(server_update("1.0.0", "0.9.9").as_deref(), Some("1.0.0"));
+        for tag in [
+            "v0.9.9",
+            "v0.9.8",
+            "latest",
+            "v0.10.0-rc1",
+            "v1",
+            "v1.0.0.1",
+            "+1.0.0",
+        ] {
+            assert_eq!(server_update(tag, "0.9.9"), None, "{tag}");
+        }
+    }
+
+    /// A local HTTPS repository with a real signing key and the same database
+    /// and staging folder as the server. No credentials or GitHub access needed.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn scheduled_fetch_checks_versions_and_retries_only_missing_platforms(
+        pool: sqlx::PgPool,
+    ) {
+        use crate::db;
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        rustls::crypto::ring::default_provider()
+            .install_default()
+            .ok();
+        let dir = std::env::temp_dir().join(format!("release-{}", uuid::Uuid::new_v4()));
+        let pki = Arc::new(crate::pki::Pki::load_or_create(&dir, &["127.0.0.1".into()]).unwrap());
+        let st = Arc::new(crate::state::AppState::new(
+            pool.clone(),
+            pki.clone(),
+            true,
+            8444,
+            false,
+            dir.clone(),
+        ));
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .tls_certs_merge([reqwest::Certificate::from_pem(pki.ca_pem.as_bytes()).unwrap()])
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let repo = format!("https://{}", listener.local_addr().unwrap());
+        let (key, kp) = keypair();
+        db::set_settings(
+            &pool,
+            &[
+                ("release_repo", json!(repo)),
+                ("release_pubkey", json!(key)),
+                ("release_check_enabled", json!(true)),
+            ],
+        )
+        .await
+        .unwrap();
+
+        let running = env!("CARGO_PKG_VERSION");
+        let metadata = |tag: &str| {
+            let assets = [
+                "deelpe-winagent.exe",
+                "deelpe-winagent.exe.sig",
+                "DLPrevent.zip",
+                "DLPrevent.zip.sig",
+            ]
+            .map(|name| json!({"name":name, "browser_download_url": format!("{repo}/{name}")}));
+            json!({"tag_name": tag, "assets": assets}).to_string()
+        };
+        let signed = |name: &str, version: &str, bytes: &str| {
+            let s = statement(name, version, &crate::pki::fingerprint(bytes.as_bytes()));
+            format!("{s}sig: {}\n", b64_encode(kp.sign(s.as_bytes()).as_ref()))
+        };
+        let files = Arc::new(Mutex::new(std::collections::HashMap::from([
+            ("/releases/latest", metadata(running)),
+            ("/deelpe-winagent.exe", "MZtest".into()),
+            (
+                "/deelpe-winagent.exe.sig",
+                signed("deelpe-winagent.exe", running, "MZtest"),
+            ),
+            ("/DLPrevent.zip", "PKtest".into()),
+            (
+                "/DLPrevent.zip.sig",
+                signed("DLPrevent.zip", "99.0.0", "PKtest"),
+            ),
+        ])));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let serve = {
+            let files = files.clone();
+            let requests = requests.clone();
+            let tls = tokio_rustls::TlsAcceptor::from(pki.ui_config.clone());
+            tokio::spawn(async move {
+                while let Ok((tcp, _)) = listener.accept().await {
+                    let mut c = tls.accept(tcp).await.unwrap();
+                    let mut buf = Vec::new();
+                    while !buf.ends_with(b"\r\n\r\n") {
+                        buf.push(c.read_u8().await.unwrap());
+                    }
+                    let path = std::str::from_utf8(&buf)
+                        .unwrap()
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap();
+                    requests.lock().unwrap().push(path.to_owned());
+                    let body = files.lock().unwrap()[path].clone();
+                    c.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+                    c.shutdown().await.unwrap();
+                }
+            })
+        };
+        // Watching alone, a manual check, and a future release are all read-only.
+        assert!(inspect(&st, true, &http).await.unwrap().error.is_none());
+        db::set_setting(&pool, "release_auto_fetch", json!(true))
+            .await
+            .unwrap();
+        inspect(&st, false, &http).await.unwrap();
+        files
+            .lock()
+            .unwrap()
+            .insert("/releases/latest", metadata("v99.0.0"));
+        let future = inspect(&st, true, &http).await.unwrap();
+        assert_eq!(future.server_update.as_deref(), Some("99.0.0"));
+        assert_eq!(*requests.lock().unwrap(), ["/releases/latest"; 3]);
+
+        files
+            .lock()
+            .unwrap()
+            .insert("/releases/latest", metadata(running));
+        let partial = inspect(&st, true, &http).await.unwrap();
+        assert!(partial.auto_fetch_error.unwrap().contains("does not match"));
+        assert_eq!(
+            std::fs::read(dir.join("agents/deelpe-winagent.exe")).unwrap(),
+            b"MZtest"
+        );
+        assert!(!dir.join("agents/DLPrevent.zip").exists());
+        requests.lock().unwrap().clear();
+        files.lock().unwrap().insert(
+            "/DLPrevent.zip.sig",
+            signed("DLPrevent.zip", running, "PKtest"),
+        );
+        for _ in 0..2 {
+            let result = inspect(&st, true, &http).await.unwrap();
+            assert!(result.error.is_none() && result.auto_fetch_error.is_none());
+        }
+        assert_eq!(
+            *requests.lock().unwrap(),
+            [
+                "/releases/latest",
+                "/DLPrevent.zip",
+                "/DLPrevent.zip.sig",
+                "/releases/latest"
+            ]
+        );
+        let m = db::settings_map(&pool, &["release_installed_platforms"])
+            .await
+            .unwrap();
+        assert_eq!(m["release_installed_platforms"], json!(["windows", "mac"]));
+        files
+            .lock()
+            .unwrap()
+            .insert("/releases/latest", metadata("v0.0.0"));
+        requests.lock().unwrap().clear();
+        inspect(&st, true, &http).await.unwrap();
+        assert_eq!(*requests.lock().unwrap(), ["/releases/latest"]);
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log WHERE action='release_auto_fetch' AND user_name='system'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 2);
+        serve.abort();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     fn asset(name: &str) -> Asset {
         Asset {

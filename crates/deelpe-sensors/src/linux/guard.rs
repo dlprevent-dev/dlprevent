@@ -175,6 +175,7 @@ fn listen(fan: OwnedFd, tx: mpsc::Sender<Event>) -> Result<()> {
             tracing::warn!("open guard: refused {path} to PID {pid}");
             let process = name(&mut ctx, pid, exe, ppid);
             let ev = Event::Blocked(FileEvent {
+                closed_file: None,
                 at: Utc::now(),
                 process,
                 path: path.into(),

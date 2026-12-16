@@ -4,6 +4,7 @@
   const paths: Record<string, string> = {
     overview: 'M4 13h7V4H4zM13 20h7v-9h-7zM4 20h7v-4H4zM13 8h7V4h-7z',
     alert: 'M12 4 2.8 20h18.4zM12 10v4M12 17.5v.5',
+    quarantine: 'M3 4h18v4H3zM5 8v12h14V8M10 12h4',
     rules: 'M4 7h16M4 12h16M4 17h10M2.5 7h.01M2.5 12h.01M2.5 17h.01',
     agents: 'M3 5h18v11H3zM8 20h8M12 16v4',
     sources: 'M3 5h18v6H3zM3 13h18v6H3zM7 8h.01M7 16h.01',

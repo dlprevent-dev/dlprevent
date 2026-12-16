@@ -37,6 +37,8 @@ mod procuser;
 #[cfg(windows)]
 mod rights;
 #[cfg(windows)]
+mod quarantine;
+#[cfg(windows)]
 mod service;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod shares;
