@@ -3,7 +3,7 @@
   import { api, fmtBytes, fmtTime, fmtUtc, interventionOf, repClass, tzName, verdictClass, verdictLabel, VERDICTS, isAlarm } from '../lib/api';
   import { notify, isAdmin } from '../lib/session.svelte';
   import { createSort } from '../lib/sort.svelte';
-  import { chainOf } from '../lib/chain';
+  import { chainOf, guardOf, viaOf } from '../lib/chain';
   import { deepLinkAlert, originOf, takeAlertOrigin, type AlertOrigin } from '../lib/router.svelte';
   import type { Alert, Insight, Reputation, ReputationView, Settings } from '../lib/types';
   import Icon from '../lib/Icon.svelte';
@@ -475,7 +475,8 @@
           <!-- What actually happened stands next to the verdict: "Denied"
                rates the destination, it does not mean that anything was
                fended off. -->
-          {@const iv = interventionOf(a)}
+          {@const g = guardOf(a)}
+          {@const iv = g?.refused ? { label: 'refused by guard', tone: 'ok' } : interventionOf(a)}
           <tr class="click" class:open={expanded === a.id} class:picked={picked.has(a.id)} onclick={() => expand(a.id)}>
             {#if admin}
               <!-- A click on the checkbox does not expand the row. -->
@@ -493,7 +494,7 @@
               <div class="cell-2">{a.kind === 'access' ? 'Access' : 'Endpoint'}</div>
             </td>
             <td><div class="ellipsis">{a.user_display ?? a.process ?? '–'}</div>{#if a.remote && a.kind === 'access'}<div class="cell-2">from {a.remote}</div>{:else if a.user_display && a.process}<div class="cell-2">{a.process}</div>{/if}</td>
-            <td><div class="ellipsis">{a.path ?? '–'}</div>{#if a.remote && a.kind === 'endpoint'}<div class="cell-2">→ {a.remote}{#if destOf(a)}<span class="dest"> {destOf(a)}</span>{/if}</div>{/if}</td>
+            <td><div class="ellipsis" title={g?.what}>{a.path ?? g?.what ?? '–'}</div>{#if a.remote && a.kind === 'endpoint'}<div class="cell-2">→ {a.remote}{#if destOf(a)}<span class="dest"> {destOf(a)}</span>{/if}</div>{/if}</td>
             <td class="num">{a.file_count}</td>
             <td class="num">{fmtBytes(a.bytes)}</td>
             <td><span class="badge {verdictClass(a.verdict)}">{verdictLabel(a.verdict)}</span>{#if iv}<span class="badge {iv.tone} did" title="What the agent did. The verdict beside it only judges the destination.">{iv.label}</span>{/if}{#if a.reason}<div class="cell-2" style="max-width:240px;white-space:normal">{a.reason}</div>{/if}</td>
@@ -521,7 +522,16 @@
             {@const chain = chainOf(a)}
             <tr class="sub"><td colspan={admin ? 12 : 11}>
               <div class="kv" style="margin-bottom:10px">
+                {#if g}
+                  <span class="k">Finding</span><span><b>{g.what}</b>{#if a.reason}<div class="cell-2">{a.reason}</div>{/if}</span>
+                  <span class="k">Rules</span><span class="mono">{g.rules || '–'}</span>
+                  <span class="k">Seen</span><span>{g.count} ×, {g.refused ? `${g.refused} refused by the guard` : 'reported only, not refused'}</span>
+                  <span class="k">Model</span><span class="mono">{g.model ?? 'unknown'}{#if g.route}<span class="muted">{' via '}{g.route}</span>{/if}</span>
+                  <span class="k">Text</span><span class="muted">Not kept: the guard passes on what it found and where, never the prompt or the answer.</span>
+                {:else}
+                {#if viaOf(a)}<span class="k">How</span><span>{viaOf(a)}</span>{/if}
                 <span class="k">Files ({a.file_count})</span><span>{#each a.files as f}<div class="mono">{f}</div>{:else}<span class="muted">no individual files</span>{/each}</span>
+                {/if}
                 <span class="k">External id</span><span class="mono">{a.external_id}</span>
                 <span class="k">Received</span><span>{fmtTime(a.received_at)}</span>
                 {#if a.acknowledged_at}<span class="k">Done at</span><span>{fmtTime(a.acknowledged_at)}</span>{/if}

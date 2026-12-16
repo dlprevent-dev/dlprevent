@@ -72,6 +72,24 @@ test('the chain of an alert reads from the protected file to the destination', a
   }
 });
 
+test('an LLM guard finding is taken out of its sentence and has no process chain', async () => {
+  const server = await createServer({ server: { middlewareMode: true }, logLevel: 'error' });
+  try {
+    const { chainOf, guardOf } = await server.ssrLoadModule('/src/lib/chain.ts');
+    const guard = (via) => alert({ process: 'dlprevent-guard', path: null, files: [], file_count: 0, remote: null, detail: { pid: 0, via } });
+
+    const full = guard('LLM guard: 3 × prompt injection in the result of tool web_extract, rules ignore_prior, pii_detection, 2 refused, model openai/gpt-5, route openrouter');
+    assert.deepEqual(guardOf(full), { what: 'Prompt injection in the result of tool web_extract', count: 3, refused: 2, rules: 'ignore_prior, pii_detection', model: 'openai/gpt-5', route: 'openrouter' });
+    assert.deepEqual(chainOf(full), []);
+
+    const bare = guardOf(guard("LLM guard: 1 × the user's prompt, rules role_impersonation"));
+    assert.deepEqual([bare.rules, bare.refused, bare.model, bare.route], ['role_impersonation', 0, undefined, undefined]);
+    assert.equal(guardOf(alert()), null);
+  } finally {
+    await server.close();
+  }
+});
+
 test('the badge says what was actually done, not what the verdict is called', async () => {
   const server = await createServer({ server: { middlewareMode: true }, logLevel: 'error' });
   try {
