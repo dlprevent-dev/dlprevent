@@ -99,8 +99,9 @@ belongs in the list, comma-separated. More does no harm.
 
 ### Option A: Docker Compose (recommended)
 
-Needs Docker with the Compose plugin on the server. It builds from the repo;
-Compose brings Postgres along.
+Needs Docker with the Compose plugin on the server. Compose brings Postgres
+along. The default builds locally. To use the published server image instead,
+see [Updating](#updating).
 
 ```bash
 git clone <repo> /opt/dlp && cd /opt/dlp
@@ -297,17 +298,36 @@ Migrations run at startup on their own; there is no path back to an older
 version. Back up first.
 
 ```bash
-# Docker
-cd /opt/dlp && git pull && docker compose up -d --build
+# Docker, building from the release branch with DEELPE_SERVER_IMAGE unset
+cd /opt/dlp && git pull --ff-only && docker compose up -d --build --no-deps server
 
 # .deb
 sudo apt install ./deelpe-server_<new>.deb && sudo systemctl restart deelpe-server
 ```
 
-Agents do not have to be updated at the same time; the wire format carries a
-version and older agents keep reporting.
+**Prebuilt Docker image.** Use the Compose file that supports
+`DEELPE_SERVER_IMAGE`. Set it in `.env` to
+`ghcr.io/dlprevent-dev/dlprevent:latest` or pin a published tag such as
+`ghcr.io/dlprevent-dev/dlprevent:v0.3.0`. Change a pinned tag for each
+upgrade. Private packages require a registry login with read access.
 
-The dashboard's footer names the version that is running. If it still shows
+```bash
+# First install with the prebuilt image
+docker compose pull && docker compose up -d --no-build
+
+# Later upgrades, after backing up, with the database already running
+docker compose pull server && docker compose up -d --no-build --no-deps server
+docker compose logs --tail=50 server
+```
+
+With release checks enabled, administrators see newer server versions under
+*Overview → Central server*. The notice compares the configured repository's
+latest stable tag to the running version. Check that the image build has
+finished and the tag is available before upgrading. The host runs the update
+commands. The dashboard has no access to the Docker socket.
+
+Older agents keep reporting while you upgrade the server.
+*Overview → Central server* shows the running version. If it still shows
 the old one — or `git pull` stops with *divergent branches* on a checkout from
 before 2026-09-30 — see
 [TROUBLESHOOTING.md → Central server](TROUBLESHOOTING.md#central-server).
@@ -1641,7 +1661,7 @@ single question: **who compiles**. Windows and macOS, that is: the Linux
 | Who builds | Route | Effort per version |
 |---|---|---|
 | Every installation itself, from the cloned repository | `scripts/publish-agent.sh` | one command, then the dashboard |
-| Nobody on site — the publisher builds once | release + *Fetch* | two clicks in the dashboard |
+| Nobody on site — the publisher builds once | signed release | *Check now* and *Fetch*, or automatic download |
 | By hand, one-off or to roll back | upload in the browser | file dialog |
 
 **The central server builds nothing itself, and that is deliberate.** It is a
@@ -1673,9 +1693,25 @@ distributes.
   (`owner/repo` for GitHub, or the full `https://` API address of your own
   Gitea) and the public signing key. The server fetches a release's files
   only from that same host — enter the Gitea under the name its `ROOT_URL`
-  uses, since that is the host its download links name. The central server then looks every six hours and says
-  on the agent page when there is a newer version; *Fetch* downloads it,
-  checks the signature and stores it. **Nothing is rolled out by that.**
+  uses, since that is the host its download links name. For official builds
+  use `dlprevent-dev/dlprevent`. The official Docker image includes the key.
+
+Under *Settings → Interfaces*, three switches control separate steps.
+All default to off.
+
+1. **Watch for server and agent releases** checks at server startup and
+   every six hours. *Agents → Check now* only refreshes the release details.
+2. **Fetch signed agents automatically** downloads available programs during
+   scheduled checks. It waits if the release is newer than the running server.
+   Each signed version must match the numeric release tag. The server retries
+   missing platforms on the next check and records attempts in the audit log
+   as `release_auto_fetch`. Manual *Fetch* can stage a release ahead of the
+   server upgrade.
+3. **Update agents from here** rolls out staged programs to supported Windows
+   and Linux devices on their next report. With all three switches on, a
+   compatible release can reach the fleet without confirmation. Leave the
+   third off to test individual devices with *Agents → Update*. The Mac ZIP
+   is available for installation. Update existing Macs manually or via MDM.
 
 If the repository is **private** — a self-hosted Gitea usually is, and a
 GitHub repository may well be — a **release access token** belongs in
@@ -1686,8 +1722,21 @@ address entered there.
 
 ### Publishing a new version
 
-One command on the development machine builds, signs and attaches both files
-to the release:
+For a full release, bump the workspace version and lockfile together,
+commit them and run `scripts/stage-release.sh` with the signing keys and
+Apple notarization settings described in the script. Attach the contents of
+`dist/v<version>/` to a draft GitHub release tagged `vX.Y.Z`. Publish once
+all files are present.
+
+Publishing a stable GitHub release triggers `.github/workflows/server-image.yml`.
+The tag must match `Cargo.toml`. The workflow publishes a Linux amd64/arm64
+image at `ghcr.io/<owner>/<repository>:vX.Y.Z`. Only the release GitHub lists
+as latest also gets the `latest` image tag. Allow Actions to write packages
+and check the package visibility after the first run if anonymous pulls are
+required. The workflow needs no agent signing key.
+
+For a Windows-only release, this command builds, signs and attaches the EXE
+and signature:
 
 ```bash
 scripts/release-agent.sh                    # GitHub, signed in with `gh auth login`

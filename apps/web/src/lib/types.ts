@@ -49,7 +49,7 @@ export interface UserRow { id: string; name: string; role: Role; disabled: boole
  *  sends them along. Empty means "unchanged", a single dash means "delete".
  *  Whether one is set is told by `abuseipdb_key_set` and
  *  `smtp_pass_set`. */
-export interface Settings { allow_processes: string; learn_days: number; report_interval_secs: number; alert_retain_days: number; alert_retain_max_days: number; count_retain_days: number; learn_push_enabled: boolean; agent_update_enabled: boolean; release_repo: string; release_check_enabled: boolean; release_pubkey: string; release_token?: string; release_token_set: boolean; release_pubkey_built_in: boolean; syslog_enabled: boolean; api_keys_enabled: boolean; require_2fa_admin: boolean; require_2fa_viewer: boolean; abuseipdb_enabled: boolean; abuseipdb_key?: string; abuseipdb_key_set: boolean; abuseipdb_daily_limit: number;
+export interface Settings { allow_processes: string; learn_days: number; report_interval_secs: number; alert_retain_days: number; alert_retain_max_days: number; count_retain_days: number; learn_push_enabled: boolean; agent_update_enabled: boolean; release_repo: string; release_check_enabled: boolean; release_auto_fetch: boolean; release_pubkey: string; release_token?: string; release_token_set: boolean; release_pubkey_built_in: boolean; syslog_enabled: boolean; api_keys_enabled: boolean; require_2fa_admin: boolean; require_2fa_viewer: boolean; abuseipdb_enabled: boolean; abuseipdb_key?: string; abuseipdb_key_set: boolean; abuseipdb_daily_limit: number;
   smtp_enabled: boolean; smtp_host: string; smtp_port: number; smtp_security: 'starttls' | 'tls' | 'none';
   smtp_user: string; smtp_pass?: string; smtp_pass_set: boolean; smtp_from: string; smtp_to: string;
   notify_base_url: string; notify_alerts: boolean; notify_agent_down: boolean; notify_abuse_ip: boolean;
@@ -132,7 +132,7 @@ export interface Overview {
   agents: number; agents_online: number; sources: number; rules: number; alerts_open: number; alerts_24h: number;
   recent: Alert[]; ca_fingerprint: string; server_started: string; api_version: number;
   /** `server_build` is empty when the server cannot read its own file. */
-  server_version: string; server_build: string;
+  server_version: string; server_build: string; server_update: string | null;
 }
 export interface Counts { hours: number; per_hour: { hour: string; files: number; bytes: number }[]; top: { user_display: string; path: string; files: number; bytes: number }[] }
 
@@ -141,12 +141,13 @@ export interface Counts { hours: number; per_hour: { hour: string; files: number
 /** The state of the release. `tag` is what exists over there,
  *  `installed_tag` what this central server has actually fetched of it. */
 export interface ReleaseView {
-  check_enabled: boolean; repo: string; key_set: boolean; key_built_in: boolean; installed_tag: string;
+  check_enabled: boolean; auto_fetch: boolean; repo: string; key_set: boolean; key_built_in: boolean; installed_tag: string;
   installed_platforms: string[];
   /** Is the master switch on? Then fetching is rolling out at the same time. */
   rolls_out_at_once: boolean;
   checked_at: string | null; tag: string | null; published_at: string | null; url: string | null;
   platforms: string[]; error: string | null;
+  server_update: string | null; auto_fetch_error: string | null;
 }
 export interface Binary {
   platform: 'windows' | 'mac' | 'linux-amd64' | 'linux-arm64';

@@ -425,6 +425,7 @@ pub async fn install_signed(
     statement: &str,
 ) -> anyhow::Result<()> {
     use crate::release::parse_version;
+    let _guard = st.binary_install.lock().await;
     let mut held = crate::db::settings_map(&st.pool, &[VERSIONS])
         .await?
         .remove(VERSIONS)

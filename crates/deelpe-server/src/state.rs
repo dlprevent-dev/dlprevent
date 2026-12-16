@@ -109,6 +109,10 @@ pub struct AppState {
     /// and `mail`: it describes the running process. Which version was
     /// really fetched stands in `settings`.
     pub release: Mutex<crate::release::Status>,
+    /// A scheduled and a manual fetch must not interleave their staging records.
+    pub release_fetch: tokio::sync::Mutex<()>,
+    /// Serialize version checks and writes, including uploads from the dashboard.
+    pub binary_install: tokio::sync::Mutex<()>,
     /// The longest alert retention an administrator may set, in days. Asked
     /// on every save: a license can come and go while the server runs.
     pub alert_retain_max_days: fn() -> i64,
@@ -142,6 +146,8 @@ impl AppState {
             agent_settings: Mutex::new(None),
             binary_sha: Mutex::new(HashMap::new()),
             release: Mutex::new(Default::default()),
+            release_fetch: tokio::sync::Mutex::new(()),
+            binary_install: tokio::sync::Mutex::new(()),
             alert_retain_max_days: || ALERT_RETAIN_MAX_DAYS,
         }
     }

@@ -647,7 +647,12 @@ mod tests {
     async fn viewer_can_monitor_but_cannot_read_administration(pool: sqlx::PgPool) {
         let viewer = test_session(&pool, "viewer").await;
         let admin = test_session(&pool, "admin").await;
-        let app = router(test_app(pool), Router::new());
+        let state = test_app(pool);
+        state.release.lock().unwrap().server_update = Some("1.2.3".into());
+        let app = router(state, Router::new());
+        let overview = |cookie| get(&app, "/api/overview", cookie);
+        assert!(response_json(overview(&viewer).await).await["server_update"].is_null());
+        assert_eq!(response_json(overview(&admin).await).await["server_update"], "1.2.3");
         for path in [
             "/api/me",
             "/api/overview",
@@ -670,6 +675,7 @@ mod tests {
             "/api/audit",
             "/api/quarantine",
             "/api/settings",
+            "/api/release",
             "/api/notifications",
             "/api/tokens",
             "/api/keys",
@@ -1360,6 +1366,7 @@ mod tests {
         let app = router(test_app(pool.clone()), Router::new());
 
         let mut set = response_json(get(&app, "/api/settings", &admin).await).await;
+        assert_eq!(set["release_auto_fetch"], false);
         // Away from the defaults, every field to a value of its own. The
         // secrets stay out of it: they deliberately never come back. Likewise
         // what the server merely *reports* and does not accept: `…_set`,

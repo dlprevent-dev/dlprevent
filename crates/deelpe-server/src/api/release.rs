@@ -6,6 +6,7 @@ use super::*;
 pub(super) struct ReleaseView {
     /// Does the central server check on its own?
     check_enabled: bool,
+    auto_fetch: bool,
     repo: String,
     /// Is a key available — and is it baked into the program?
     key_set: bool,
@@ -30,6 +31,7 @@ pub(super) async fn release(State(st): State<Shared>, _u: Admin) -> R<ReleaseVie
         &[
             "release_repo",
             "release_check_enabled",
+            "release_auto_fetch",
             "release_installed_tag",
             "release_installed_platforms",
             "agent_update_enabled",
@@ -45,6 +47,10 @@ pub(super) async fn release(State(st): State<Shared>, _u: Admin) -> R<ReleaseVie
     Ok(Json(ReleaseView {
         check_enabled: m
             .get("release_check_enabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        auto_fetch: m
+            .get("release_auto_fetch")
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
         repo: str_of("release_repo"),
@@ -83,8 +89,7 @@ pub(super) async fn check(State(st): State<Shared>, _u: Admin) -> R<crate::relea
 ///
 /// This is the step that brings something from the network into the
 /// installation: it goes into the audit log, with version and platforms.
-/// After that, only what somebody explicitly rolls out still reaches the
-/// devices.
+/// With automatic rollout enabled the staged files reach devices on their next report.
 pub(super) async fn fetch(State(st): State<Shared>, Admin(user): Admin) -> R<serde_json::Value> {
     let (tag, platforms, refused) = crate::release::fetch(&st)
         .await

@@ -182,7 +182,9 @@ Four of the tabs let the central server talk to the outside world, and every
 one of them is off from the factory: **Reputation** (AbuseIPDB, asks on its
 own once it is on), **Notifications** (SMTP, sends on its own), **Assistant**
 (a language model, only on a click) and, under **Interfaces**, the release
-source it checks for new agent versions. Each has its own section below.
+source for server and agent updates. Scheduled downloads and rollout each
+have a separate switch. See [updating the server](INSTALL.md#updating)
+and [publishing a release](INSTALL.md#publishing-a-new-version).
 
 **Single sign-on** — the identity provider (see "Single sign-on").
 
