@@ -246,34 +246,31 @@
   }
   /// What the release has on offer. Administrators only — a viewer cannot
   /// fetch anything anyway.
-  let rel = $state<ReleaseView | null>(null);
+  const releases = resource(() => api<ReleaseView>('/api/release'), { poll: 60000 });
+  const rel = $derived(releases.data);
+  const loadRelease = releases.reload;
   let relBusy = $state('');
-  async function loadRelease() {
-    if (!admin) return;
-    try { rel = await api<ReleaseView>('/api/release'); } catch { rel = null; }
-  }
-  onMount(loadRelease);
 
   async function checkRelease() {
     relBusy = 'check';
-    try { await api('/api/release/check', { method: 'POST' }); await loadRelease(); notify('Checked'); }
+    try {
+      const result = await api<{ error: string | null }>('/api/release/check', { method: 'POST' });
+      await loadRelease();
+      notify(result.error ?? 'Checked', !!result.error);
+    }
     catch (e) { notify((e as Error).message, true); await loadRelease(); }
     finally { relBusy = ''; }
   }
 
-  /// Fetching is **not** rolling out: the file lands in the staging slot,
-  /// onto the devices it is carried afterwards by the button on the row or by
-  /// the master switch. The dialog says so too, so that nobody believes they
-  /// have already distributed it.
   async function fetchRelease() {
     // The dialog has to tell the truth, and the truth hangs on the master
     // switch: with it on, the agents fetch the binary by themselves on their
     // next report — then fetching is rolling out at the same time.
     if (!(await ask({
       title: rel?.rolls_out_at_once ? 'Fetch and roll out' : 'Fetch this version',
-      body: `${rel?.tag ?? 'The latest release'} is downloaded and its signature checked against the configured key.`,
+      body: `${rel?.server_update ? 'This release is newer than your server. Update the server first if possible. ' : ''}The latest release is downloaded and its signature checked against the configured key.`,
       detail: rel?.rolls_out_at_once
-        ? '"Update agents from here" is on, so this does not stop at the server: every agent picks the new program up on its next report, within about half a minute. Switch it off first if you want to try one device.'
+        ? '"Update agents from here" is on, so this does not stop at the server: each supported Windows and Linux agent picks the new program up on its next report, within about half a minute. Switch it off first if you want to try one device.'
         : 'Nothing is rolled out by this. The program lands on the server, ready to send to agents — that stays a separate, deliberate step.',
       confirmLabel: rel?.rolls_out_at_once ? 'Fetch and roll out' : 'Fetch',
       danger: rel?.rolls_out_at_once,
@@ -409,7 +406,7 @@
 </PageHead>
 
 {#if admin}
-  {@const fresh = rel?.tag && rel.tag !== rel.installed_tag}
+  {@const fresh = rel?.tag && (rel.tag !== rel.installed_tag || rel.platforms.some((p) => !rel?.installed_platforms.includes(p)))}
   <div class="card release">
     <!-- What sits here is two things in one: the binary the enrollment
          command installs, and the one an agent fetches when it renews. The
@@ -456,20 +453,35 @@
       <div>
         <b>Release</b>
         <div class="cell-2">
-          {#if rel?.error}
+          {#if releases.error}
+            <span class="badge bad">status unavailable</span> <span class="muted">{releases.error}</span>
+          {:else if rel?.error}
             <span class="badge bad">check failed</span> <span class="muted">{rel.error}</span>
-          {:else if fresh}
+          {:else if fresh && rel}
             <span class="badge warn">{rel.tag} available</span>
-            <span class="muted">{rel!.installed_tag ? `you fetched ${rel!.installed_tag}` : 'nothing fetched here yet'}{rel!.platforms.length ? ` · ${rel!.platforms.join(', ')}` : ''}</span>
+            <span class="muted">{rel.installed_tag ? `last fetched ${rel.installed_tag}` : 'nothing fetched here yet'}{rel.platforms.length ? ` · ${rel.platforms.join(', ')}` : ' · no signed agent programs'}</span>
           {:else if rel?.tag}
-            <span class="badge ok">{rel.tag} is what you have</span>
-            {#if rel!.installed_platforms.length && rel!.installed_platforms.length < 2}
-              <span class="muted">for {rel.installed_platforms.join(', ')} — the other program is whatever was stored before</span>
-            {/if}
+            <span class="badge ok">{rel.tag} fetched</span>
+            <span class="muted">{rel.installed_platforms.join(', ')}</span>
           {:else if !rel?.repo}
             <span class="muted">No repository configured — new versions arrive by upload only. Settings, Interfaces.</span>
           {:else}
             <span class="muted">not checked yet</span>
+          {/if}
+          {#if rel?.server_update}
+            <div>Server {rel.server_update} available. See Overview for update instructions.</div>
+          {/if}
+          {#if rel?.check_enabled && rel.auto_fetch}
+            <div class="muted">
+              {#if rel.server_update}
+                Automatic downloads will wait for the server update.
+              {:else if rel.rolls_out_at_once}
+                Automatic download and rollout to Windows and Linux enabled.
+              {:else}
+                Automatic download enabled. Rollout is manual.
+              {/if}
+            </div>
+            {#if rel.auto_fetch_error}<div class="error">Automatic download failed — {rel.auto_fetch_error}</div>{/if}
           {/if}
           {#if rel?.repo && !rel.key_set}
             <div class="muted">No signing key configured — nothing from a release is trusted. Settings, Interfaces.</div>

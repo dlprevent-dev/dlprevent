@@ -12,17 +12,9 @@
 //! folder — plus whatever a process writes that has just read from one,
 //! because that write *is* the copy (see [`crate::filter`]).
 //!
-//! What this sensor cannot do, and Windows can:
-//!
-//! * **Rename, hard link and copy as such.** fanotify reports them only
-//!   with `FAN_REPORT_FID` (kernel ≥ 5.17 for `FAN_RENAME`), and that
-//!   delivers file handles instead of descriptors — a second resolution
-//!   path through `open_by_handle_at`. A copy still shows up as read on the
-//!   source plus write on the target, which is what the correlator works
-//!   with.
-//! * **Network filesystems.** Whether a CIFS or NFS mount takes a mark
-//!   depends on the kernel; the mount loop therefore ignores what fails and
-//!   logs what worked, so the field can see it instead of guessing.
+//! A separate group in `rename` handles FAN_RENAME. Hard links still
+//! rely on inode correlation. CIFS and NFS coverage depends on which
+//! filesystems accept marks. The startup log lists those that did.
 
 use crate::filter::{wanted, TaintTable};
 use crate::Sensor;
@@ -42,7 +34,7 @@ use tokio::sync::mpsc;
 /// A filesystem can appear while the service runs — a USB stick, a share
 /// mounted later. Marking is idempotent, so the cheapest way to catch it is
 /// to walk the mount table again now and then.
-const MARK_RESCAN: Duration = Duration::from_secs(30);
+pub(super) const MARK_RESCAN: Duration = Duration::from_secs(30);
 
 /// Upper bound of the binary → hash table.
 const MAX_HASHES: usize = 1_024;
@@ -83,6 +75,8 @@ impl Sensor for Fanotify {
 
     async fn run(self: Box<Self>, tx: mpsc::Sender<Event>) -> Result<()> {
         let fan = init()?;
+        let mut volumes = super::volumes::Volumes::default();
+        volumes.scan(&tx).await;
         let marked = mark_all(fan.as_raw_fd(), &mount_table()?);
         if marked.is_empty() {
             bail!("fanotify: the mount table was read, but not one of its filesystems accepted a mark (the service needs root)");
@@ -107,6 +101,7 @@ impl Sensor for Fanotify {
                     // ending the sensor over: what is already marked keeps
                     // delivering.
                     let Ok(table) = mount_table() else { continue };
+                    volumes.scan(&tx).await;
                     let now = mark_all(afd.get_ref().as_raw_fd(), &table);
                     for m in now.iter().filter(|m| !marked.contains(m)) {
                         tracing::info!("fanotify: filesystem {m} newly marked");
@@ -139,6 +134,7 @@ impl Sensor for Fanotify {
 /// What the sensor carries between events.
 pub(super) struct Ctx {
     tainted: TaintTable,
+    modified: std::collections::HashSet<(u32, (u64, u64))>,
     /// Binary → SHA-256, keyed by size and mtime as well: a swapped binary
     /// must not keep the identity of the one that was checked.
     hashes: HashMap<(PathBuf, u64, i64), String>,
@@ -151,6 +147,7 @@ impl Default for Ctx {
     fn default() -> Self {
         Self {
             tainted: TaintTable::new(),
+            modified: Default::default(),
             hashes: HashMap::new(),
             own: std::process::id(),
         }
@@ -178,7 +175,7 @@ fn init() -> Result<OwnedFd> {
 /// The mount table. Its own step, so that "could not be read at all" and
 /// "not one filesystem accepted a mark" stay two different messages — they
 /// send whoever is standing at the machine in two different directions.
-fn mount_table() -> Result<String> {
+pub(super) fn mount_table() -> Result<String> {
     std::fs::read_to_string("/proc/mounts").context("read /proc/mounts")
 }
 
@@ -208,7 +205,11 @@ fn mark_one(fan: RawFd, point: &str) -> Result<()> {
     // Without FAN_ONDIR no directory events arrive — and that is right:
     // browsing a folder carries nothing out (lab log 2026-09-07, where
     // Explorer counted as a reader on Windows for exactly that reason).
-    let mask = libc::FAN_OPEN | libc::FAN_ACCESS | libc::FAN_MODIFY | libc::FAN_OPEN_EXEC;
+    let mask = libc::FAN_OPEN
+        | libc::FAN_ACCESS
+        | libc::FAN_MODIFY
+        | libc::FAN_CLOSE_WRITE
+        | libc::FAN_OPEN_EXEC;
     let path = CString::new(point).context("mount point with a null byte")?;
     let rc = unsafe { libc::fanotify_mark(fan, flags, mask, libc::AT_FDCWD, path.as_ptr()) };
     if rc < 0 {
@@ -246,7 +247,7 @@ pub fn mount_points(table: &str) -> Vec<String> {
 /// would turn each of them into its own character. The mark would then be
 /// set on a path that does not exist — and the folder would go unwatched
 /// without anyone noticing.
-fn unescape(s: &str) -> String {
+pub(super) fn unescape(s: &str) -> String {
     let mut out: Vec<u8> = Vec::with_capacity(s.len());
     let b = s.as_bytes();
     let mut i = 0;
@@ -267,7 +268,7 @@ fn unescape(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn read_events(fan: RawFd, buf: &mut [u8]) -> std::io::Result<usize> {
+pub(super) fn read_events(fan: RawFd, buf: &mut [u8]) -> std::io::Result<usize> {
     let n = unsafe { libc::read(fan, buf.as_mut_ptr().cast(), buf.len()) };
     if n < 0 {
         return Err(std::io::Error::last_os_error());
@@ -316,7 +317,7 @@ fn dispatch(ctx: &mut Ctx, buf: &[u8], tx: &mpsc::Sender<Event>) -> Result<bool>
             continue;
         }
         let Some(fd) = fd else { continue };
-        let Some(ev) = event(ctx, &fd, meta.mask, meta.pid as u32) else {
+        let Some(ev) = event(ctx, fd, meta.mask, meta.pid as u32) else {
             continue;
         };
         match tx.try_send(ev) {
@@ -356,7 +357,7 @@ fn close_rest(buf: &[u8], mut off: usize) {
 
 /// One fanotify event into a normalized one — or nothing, if the filter
 /// does not want it.
-fn event(ctx: &mut Ctx, fd: &OwnedFd, mask: u64, pid: u32) -> Option<Event> {
+fn event(ctx: &mut Ctx, fd: OwnedFd, mask: u64, pid: u32) -> Option<Event> {
     if pid == ctx.own {
         return None;
     }
@@ -395,16 +396,30 @@ fn event(ctx: &mut Ctx, fd: &OwnedFd, mask: u64, pid: u32) -> Option<Event> {
     //
     // The open still taints (above), because `cp` opens source *and*
     // target before the first byte flows; only the event is withheld.
+    // A write can be one block of a much larger copy. Only pass a file
+    // for removal on close, and only after an actual modification.
+    let (inode, nlink) = stat_of(&fd);
+    let key = inode.map(|i| (pid, i));
+    if mask & libc::FAN_MODIFY != 0 {
+        if let Some(k) = key {
+            if ctx.modified.len() >= 8192 {
+                ctx.modified.clear();
+                crate::filter::note_dropped();
+            }
+            ctx.modified.insert(k);
+        }
+    }
+    let closed = mask & libc::FAN_CLOSE_WRITE != 0 && key.is_some_and(|k| ctx.modified.remove(&k));
     let action = if mask & libc::FAN_OPEN_EXEC != 0 {
         FileAction::Exec
-    } else if mask & libc::FAN_MODIFY != 0 {
+    } else if closed {
         FileAction::Write
     } else if mask & libc::FAN_ACCESS != 0 {
         FileAction::Open
     } else {
         return None;
     };
-    let (inode, nlink) = stat_of(fd);
+
     let process = process_ref(ctx, pid);
     let argv = if action == FileAction::Exec {
         cmdline(pid)
@@ -412,6 +427,7 @@ fn event(ctx: &mut Ctx, fd: &OwnedFd, mask: u64, pid: u32) -> Option<Event> {
         None
     };
     Some(Event::File(FileEvent {
+        closed_file: closed.then(|| std::sync::Arc::new(std::fs::File::from(fd))),
         at: Utc::now(),
         process,
         path: PathBuf::from(path),

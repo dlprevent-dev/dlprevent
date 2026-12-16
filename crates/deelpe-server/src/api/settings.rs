@@ -28,9 +28,12 @@ pub(super) struct Settings {
     /// full API URL of your own Gitea. Empty means: not at all.
     #[serde(default)]
     release_repo: String,
-    /// Does the central server check on its own? Nothing is ever fetched by it.
+    /// Check for new server and agent releases every six hours.
     #[serde(default)]
     release_check_enabled: bool,
+    /// Stage verified agents on scheduled checks. Rollout remains independent.
+    #[serde(default)]
+    release_auto_fetch: bool,
     /// The public key (ed25519, base64) a release's signature is checked
     /// against. If one is baked into the program, that one applies and this
     /// one here is not read.
@@ -217,7 +220,7 @@ const MAX_ALLOW_PROCESSES: usize = 200;
 /// carries it, and both are read and written from the same list. Before, the
 /// names stood as bare strings once in the reading and once in the writing —
 /// a typo in either of the two compiled cleanly and got silently lost.
-const KEYS: [&str; 42] = [
+const KEYS: &[&str] = &[
     "learn_days",
     "report_interval_secs",
     "alert_retain_days",
@@ -226,6 +229,7 @@ const KEYS: [&str; 42] = [
     "agent_update_enabled",
     "release_repo",
     "release_check_enabled",
+    "release_auto_fetch",
     "release_pubkey",
     "release_token",
     "syslog_enabled",
@@ -270,7 +274,7 @@ fn alert_retain_max_days(st: &Shared, stored: i64) -> i64 {
 }
 
 pub(super) async fn settings(State(st): State<Shared>, _u: Admin) -> R<Settings> {
-    let m = db::settings_map(&st.pool, &KEYS).await?;
+    let m = db::settings_map(&st.pool, KEYS).await?;
     // The defaults are the same as before, when each was queried on its own.
     let i64_of = |k: &str, d: i64| m.get(k).and_then(serde_json::Value::as_i64).unwrap_or(d);
     let bool_of = |k: &str, d: bool| m.get(k).and_then(serde_json::Value::as_bool).unwrap_or(d);
@@ -290,6 +294,7 @@ pub(super) async fn settings(State(st): State<Shared>, _u: Admin) -> R<Settings>
         agent_update_enabled: bool_of("agent_update_enabled", false),
         release_repo: str_of("release_repo"),
         release_check_enabled: bool_of("release_check_enabled", false),
+        release_auto_fetch: bool_of("release_auto_fetch", false),
         release_pubkey: str_of("release_pubkey"),
         release_token: String::new(),
         release_token_set: !str_of("release_token").is_empty(),
@@ -510,6 +515,7 @@ pub(super) async fn update_settings(
         ("agent_update_enabled", json!(b.agent_update_enabled)),
         ("release_repo", json!(b.release_repo.trim())),
         ("release_check_enabled", json!(b.release_check_enabled)),
+        ("release_auto_fetch", json!(b.release_auto_fetch)),
         ("release_pubkey", json!(relkey)),
         ("syslog_enabled", json!(b.syslog_enabled)),
         ("api_keys_enabled", json!(b.api_keys_enabled)),
@@ -564,6 +570,9 @@ pub(super) async fn update_settings(
             json!(if key == CLEAR_SECRET { "" } else { key }),
         ));
     }
+    let previous_repo = db::setting_str(&st.pool, "release_repo")
+        .await?
+        .unwrap_or_default();
     let rel_tok = b.release_token.trim();
     if !rel_tok.is_empty() {
         pairs.push((
@@ -581,6 +590,10 @@ pub(super) async fn update_settings(
         pairs.push(("assist_key", json!("")));
     }
     db::set_settings(&st.pool, &pairs).await?;
+    if previous_repo != b.release_repo.trim() {
+        // Never show the previous repository's update or release notes.
+        *st.release.lock().unwrap() = Default::default();
+    }
     if !key.is_empty() || b.abuseipdb_enabled {
         // A new key (or switching it on again) lifts the pause: otherwise,
         // after a wrong key, the central server would stay silent for an hour

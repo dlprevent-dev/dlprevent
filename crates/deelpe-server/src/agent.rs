@@ -40,6 +40,7 @@ pub fn router(state: Shared) -> Router {
         .route("/agent/enroll", post(enroll))
         .route("/agent/renew", post(renew))
         .route("/agent/report", post(report))
+        .route("/agent/quarantine", post(quarantine))
         // The program for an agent that was enrolled long ago: identified
         // by its certificate, not by a token. Without this an agent would
         // never get at a new build after enrollment — its token is burned.
@@ -249,6 +250,26 @@ async fn authenticated_agent(
         return Err(ApiError(StatusCode::FORBIDDEN, "agent revoked".into()));
     }
     Ok((agent, fp))
+}
+
+async fn quarantine(
+    State(st): State<Shared>,
+    peer_cert: Option<Extension<PeerCert>>,
+    Json(sync): Json<deelpe_core::quarantine::Sync>,
+) -> Result<Json<deelpe_core::quarantine::Reply>, ApiError> {
+    let (agent, _) = authenticated_agent(&st, peer_cert).await?;
+    if !matches!(agent.kind.as_str(), "linux" | "windows_client") {
+        return Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "Endpoint role required".into(),
+        ));
+    }
+    if let Some(page) = &sync.inventory {
+        if page.entries.iter().any(|e| !e.valid_for(&agent.kind)) {
+            return Err(bad("quarantine metadata does not match agent platform"));
+        }
+    }
+    crate::api::quarantine::sync(&st.pool, agent.id, sync).await
 }
 
 /// A new certificate for an agent the connection already identifies. No
@@ -533,7 +554,18 @@ async fn report(
         db::rules_for_endpoint(&st.pool, agent.id)
             .await?
             .iter()
-            .flat_map(|r| endpoint_rules(r, &servers))
+            .flat_map(|r| {
+                let mut rules = endpoint_rules(r, &servers);
+                if agent.kind == "windows_client" && r.strict && r.enforce {
+                    for rule in &mut rules {
+                        // Legacy workstations delete whenever enforce is set.
+                        // Carry enforcement in the new field for the other actions.
+                        rule.windows_copy = Some(r.windows_copy.0);
+                        rule.enforce = r.windows_copy.0 == deelpe_core::config::CopyAction::Delete;
+                    }
+                }
+                rules
+            })
             .collect()
     };
     // An update goes to whoever can use one and had one ordered: either via
@@ -640,6 +672,9 @@ mod tests {
             strict: true,
             allow_destinations: vec![],
             enforce: true,
+            linux_copy: sqlx::types::Json(Default::default()),
+            windows_copy: sqlx::types::Json(deelpe_core::config::CopyAction::Delete),
+            linux_guard: None,
             hard_max_files: 100,
             window_secs: 60,
             ad_lock: false,
@@ -826,6 +861,45 @@ mod report_tests {
             Ok(Json(resp)) => resp,
             Err(ApiError(code, msg)) => panic!("Bericht abgelehnt: {code} {msg}"),
         }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn legacy_windows_clients_only_see_enforce_for_delete(pool: PgPool) {
+        use deelpe_core::config::CopyAction;
+        let st = state(pool.clone());
+        let fp = endpoint_with_a_rule(&pool).await;
+        for action in [
+            CopyAction::Report,
+            CopyAction::Quarantine,
+            CopyAction::Delete,
+        ] {
+            sqlx::query("UPDATE rules SET strict=true, enforce=true, windows_copy=$1")
+                .bind(sqlx::types::Json(action))
+                .execute(&pool)
+                .await
+                .unwrap();
+            let rule = &report_with(&st, &fp, None).await.config.rules[0];
+            assert_eq!(rule.windows_copy, Some(action));
+            assert_eq!(rule.enforce, action == CopyAction::Delete);
+        }
+        sqlx::query("UPDATE rules SET enforce=false")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let response = report_with(&st, &fp, None).await;
+        assert!(!response.config.rules[0].enforce);
+        assert!(response.config.rules[0].windows_copy.is_none());
+        sqlx::query("UPDATE agents SET kind='linux'")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE rules SET enforce=true,windows_copy=to_jsonb('report'::text)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let response = report_with(&st, &fp, None).await;
+        assert!(response.config.rules[0].enforce);
+        assert!(response.config.rules[0].windows_copy.is_none());
     }
 
     /// A report that says which program this agent runs.

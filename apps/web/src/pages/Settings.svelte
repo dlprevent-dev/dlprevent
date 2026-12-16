@@ -239,10 +239,18 @@
               <span>Turns on "Remember" in the alert list: the agent learns that this process and destination belong together and stops reporting them. Leave it off if nobody needs it. Without it an unknown pair reports again on every flow.</span></span></label>
             <label class="check"><input type="checkbox" bind:checked={s.agent_update_enabled} disabled={!admin} />
               <span class="t"><b>Update agents from here</b>
-              <span>An agent that runs a different program than the one uploaded under Agents fetches it on its next report, verifies the checksum and restarts into it. Off means the agent list only marks who is outdated and you roll out the way you always do. This replaces the program on every enrolled device — upload it under Agents first and check the checksum there.</span></span></label>
+              <span>Windows and Linux agents install the staged program on their next report if it differs from theirs. Leave this off to update individual devices under Agents. Macs still need a manual update or MDM.</span></span></label>
             <label class="check"><input type="checkbox" bind:checked={s.release_check_enabled} disabled={!admin} />
-              <span class="t"><b>Watch for new agent versions</b>
-              <span>Looks at the release repository below every six hours and says in the agent list when there is a newer version. It never downloads anything by itself — fetching is a click, and rolling out to the devices is another one.</span></span></label>
+              <span class="t"><b>Watch for server and agent releases</b>
+              <span>Checks the repository below every six hours. Overview shows server updates. Agents lists the available programs.</span></span></label>
+            <label class="check"><input type="checkbox" bind:checked={s.release_auto_fetch} disabled={!admin || !s.release_check_enabled} />
+              <span class="t"><b>Fetch signed agents automatically</b>
+              <span>On scheduled checks, download and verify agent programs once the server is at least as new as the release. “Check now” only checks for updates.</span>
+              {#if !s.release_check_enabled}
+                <span>Enable release checks to use automatic downloads.</span>
+              {:else if s.release_auto_fetch && s.agent_update_enabled}
+                <span class="error">Both switches are on. New signed releases will reach all supported Windows and Linux agents without further confirmation.</span>
+              {/if}</span></label>
             <label class="check"><input type="checkbox" bind:checked={s.syslog_enabled} disabled={!admin} />
               <span class="t"><b>Syslog receiver (UDP and TCP)</b>
               <span>For NAS sources. Off means the port is not bound at all, not just ignored — syslog is unauthenticated and UDP is easy to forge, so an unused receiver should be closed. Takes effect within a few seconds.</span></span></label>
@@ -251,7 +259,7 @@
               <span>The master switch for the keys below. Off means no key is accepted at all, however many exist — only a browser sign-in reaches the API. Switch it off to shut every integration out in one step, without deleting anything.</span></span></label>
           </div>
           <div class="field"><label for="relrepo">Release repository</label>
-            <input id="relrepo" type="text" bind:value={s.release_repo} disabled={!admin} placeholder="owner/repo" autocomplete="off" />
+            <input id="relrepo" type="text" bind:value={s.release_repo} disabled={!admin} placeholder="dlprevent-dev/dlprevent" autocomplete="off" />
             <div class="hint">Either <span class="mono">owner/repo</span> for GitHub, or the full API address of your own Gitea
               (<span class="mono">https://git.example.com/api/v1/repos/owner/repo</span>). Empty means nothing is watched.</div></div>
           <div class="field"><label for="reltok">Release access token</label>

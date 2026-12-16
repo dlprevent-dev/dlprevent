@@ -46,6 +46,10 @@ pub struct FileEvent {
     /// (device, inode) of the file, if the sensor supplies it: detects hard links.
     #[serde(default)]
     pub inode: Option<(u64, u64)>,
+    /// Linux close events and opt-in Windows writes pin the file. This
+    /// prevents inode reuse between notification and enforcement.
+    #[serde(skip)]
+    pub closed_file: Option<std::sync::Arc<std::fs::File>>,
     /// Number of hard links to the file; > 1 means there are further names.
     #[serde(default)]
     pub nlink: Option<u32>,
@@ -123,13 +127,16 @@ pub enum Event {
 pub struct GuardEvent {
     pub at: DateTime<Utc>,
     /// `input` (the user's turn), `tool_result`, `tool_definition` (a tool
-    /// the agent offers the model, by its description) or `output` (the
-    /// model's answer and the tools it calls).
+    /// the agent offers the model, by its description), `system` (the system
+    /// prompt) or `output` (the model's answer and the tools it calls).
     pub direction: String,
     /// `flag`, `block` or `sanitize`, as the guard's engine judged it.
     pub verdict: String,
     /// Did the guard refuse the request? Only in its block mode.
     pub blocked: bool,
+    /// Named route from `GUARD_UPSTREAMS` (`openrouter`, `deepseek`, …), if used.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
     pub model: Option<String>,
     /// The tool whose result or definition it was.
     pub origin: Option<String>,

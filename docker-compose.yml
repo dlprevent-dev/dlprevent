@@ -21,7 +21,7 @@ services:
     build:
       context: .
       dockerfile: packaging/docker/Dockerfile
-    image: deelpe-server:latest
+    image: ${DEELPE_SERVER_IMAGE:-deelpe-server:latest}
     restart: unless-stopped
     depends_on:
       db:

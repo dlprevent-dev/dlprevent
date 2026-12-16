@@ -39,10 +39,11 @@ pub struct Config {
     /// `ignored`. Enforced in [`crate::pipeline::judge`]. Handed out by the
     /// central server.
     pub allow_processes: std::collections::BTreeSet<String>,
-    /// Folders whose files may not even be opened (Linux only). See
-    /// [`Guard`]. Kept in the local file for now; the central server does
-    /// not hand them out yet.
+    /// Locally managed open guards. Never rewritten by central policy.
     pub guarded: Vec<Guard>,
+    /// Last successfully applied dashboard guards, retained while offline.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub central_guarded: Vec<Guard>,
 }
 
 /// A folder the kernel holds every open in until the service has answered
@@ -60,6 +61,32 @@ pub struct Guard {
     /// process or one of its ancestors carries one of them. Empty: refused
     /// for every program except this service.
     pub processes: Vec<String>,
+}
+
+/// Linux only. Old rules without an explicit action never remove files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LinuxCopy {
+    #[serde(default)]
+    pub action: CopyAction,
+    /// Exact executable paths. A missing process identity cannot disprove an exemption.
+    #[serde(default)]
+    pub exempt_processes: Vec<String>,
+}
+
+impl LinuxCopy {
+    pub fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CopyAction {
+    #[default]
+    Report,
+    Quarantine,
+    Delete,
 }
 
 /// A folder out of which nothing may go outside, except to the
@@ -86,9 +113,13 @@ pub struct Strict {
     /// on macOS, `deelpe/src/cage.rs`). On a Windows workstation the browser
     /// connector also refuses an upload before the first byte
     /// (`winagent::browser`, **Firefox only** — Chrome and Edge are
-    /// reported after the fact), and a copy that left the folder is deleted
-    /// again ([`crate::enforce::Action::DeleteCopy`]). See ADR 0002.
+    /// reported after the fact), and the copy action runs after a write ([`crate::enforce::Action::DeleteCopy`]). See ADR 0002.
     pub enforce: bool,
+    #[serde(default, skip_serializing_if = "LinuxCopy::is_default")]
+    pub linux_copy: LinuxCopy,
+    /// Absent on older workstation configurations, which delete on Enforce.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows_copy: Option<CopyAction>,
 }
 
 /// Indexer, backup, cloud sync and virus scanner read everything and send
@@ -142,6 +173,7 @@ impl Default for Config {
             strict: Vec::new(),
             allow_processes: Default::default(),
             guarded: Vec::new(),
+            central_guarded: Vec::new(),
         }
     }
 }
@@ -256,11 +288,14 @@ impl Config {
             .max_by_key(|s| s.path.as_os_str().len())
     }
 
-    /// The guarded folder a file lies in, the longest one if they nest.
+    pub fn guards(&self) -> impl Iterator<Item = &Guard> {
+        self.guarded.iter().chain(&self.central_guarded)
+    }
+
+    /// Most specific label for the alert. Any matching guard may refuse.
     pub fn guard_for(&self, file: &Path) -> Option<&Guard> {
         let file = normalize(file);
-        self.guarded
-            .iter()
+        self.guards()
             .filter(|g| under(&file, &g.path))
             .max_by_key(|g| g.path.as_os_str().len())
     }
@@ -389,6 +424,8 @@ pub fn add_path_aliases(cfg: &mut Config, alias: impl Fn(&Path) -> Option<PathBu
                 path: a,
                 allow: s.allow.clone(),
                 enforce: s.enforce,
+                linux_copy: s.linux_copy.clone(),
+                windows_copy: s.windows_copy,
             });
         }
     }
@@ -532,11 +569,15 @@ mod tests {
                     path: "/srv/GL".into(),
                     allow: vec!["10.0.0.1".into()],
                     enforce: false,
+                    linux_copy: Default::default(),
+                    windows_copy: None,
                 },
                 Strict {
                     path: "/srv/GL/Vertraege".into(),
                     allow: vec![],
                     enforce: true,
+                    linux_copy: Default::default(),
+                    windows_copy: None,
                 },
             ],
             ..Default::default()
@@ -564,11 +605,15 @@ mod tests {
                     path: "/srv/GL".into(),
                     allow: vec!["10.0.0.5".into()],
                     enforce: false,
+                    linux_copy: Default::default(),
+                    windows_copy: None,
                 },
                 Strict {
                     path: "/srv/HR".into(),
                     allow: vec![],
                     enforce: true,
+                    linux_copy: Default::default(),
+                    windows_copy: None,
                 },
             ],
             ..Default::default()
@@ -676,6 +721,8 @@ mod path_tests {
                 path: r"C:\Freigaben\GL".into(),
                 allow: vec!["10.0.0.5".into()],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..Default::default()
         };
@@ -751,6 +798,8 @@ mod path_tests {
                 path: "/srv/GL".into(),
                 allow: vec![],
                 enforce: true,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..Default::default()
         };

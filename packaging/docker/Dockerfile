@@ -17,7 +17,7 @@ COPY --from=ui /src/crates/deelpe-server/ui-dist crates/deelpe-server/ui-dist
 # program. Build with your own (`deelpe-sign pubkey <key>`) if you sign your own
 # agents, or empty to fall back to the key in Settings -> Interfaces.
 ARG DEELPE_UPDATE_PUBKEY=jlcaHUvhIN+ejVGKSv0jz+MSrLvZRS3hh3yAJ1qdZUg=
-RUN cargo build --release -p deelpe-server && strip target/release/deelpe-server
+RUN cargo build --locked --release -p deelpe-server && strip target/release/deelpe-server
 
 FROM debian:trixie-slim
 # libssl3t64: webauthn-rs (passkeys) links OpenSSL dynamically.

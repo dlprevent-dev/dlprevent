@@ -19,10 +19,11 @@ pub(super) struct Overview {
     /// The version of this server, and the first twelve hex digits of its
     /// file's SHA-256 — the same shortening the agents report as `build`.
     server_version: &'static str,
+    server_update: Option<String>,
     server_build: String,
 }
 
-pub(super) async fn overview(State(st): State<Shared>, _u: User) -> R<Overview> {
+pub(super) async fn overview(State(st): State<Shared>, user: User) -> R<Overview> {
     let interval = db::setting_i64(&st.pool, "report_interval_secs", 30).await?;
     let (agents,): (i64,) = sqlx::query_as("SELECT count(*) FROM agents WHERE revoked_at IS NULL")
         .fetch_one(&st.pool)
@@ -56,6 +57,11 @@ pub(super) async fn overview(State(st): State<Shared>, _u: User) -> R<Overview> 
         server_started: st.started,
         api_version: API_VERSION,
         server_version: env!("CARGO_PKG_VERSION"),
+        server_update: if user.is_admin() {
+            st.release.lock().unwrap().server_update.clone()
+        } else {
+            None
+        },
         server_build: crate::build_fingerprint().chars().take(12).collect(),
     }))
 }
@@ -320,7 +326,12 @@ pub(super) fn describe(q: &AlertQuery) -> String {
     if let Some(t) = q.q.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         parts.push(format!("search \"{t}\""));
     }
-    for (name, v) in [("verdict", &q.verdict), ("kind", &q.kind), ("reputation", &q.rep), ("origin", &q.origin)] {
+    for (name, v) in [
+        ("verdict", &q.verdict),
+        ("kind", &q.kind),
+        ("reputation", &q.rep),
+        ("origin", &q.origin),
+    ] {
         if let Some(v) = v.as_deref().filter(|v| !v.is_empty()) {
             parts.push(format!("{name} {v}"));
         }

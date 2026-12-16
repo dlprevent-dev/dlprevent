@@ -19,6 +19,7 @@ pub mod net;
 pub mod netaddr;
 pub mod path;
 pub mod pipeline;
+pub mod quarantine;
 pub mod rules;
 #[cfg(feature = "net")]
 pub mod session;

@@ -92,7 +92,15 @@ pub(super) async fn explain(
     let answer = assist::ask(&client, &cfg, &prompt)
         .await
         .map_err(|e| bad(e.to_string()))?;
-    let out = assist::store(&st.pool, id, &cfg, &prompt, &answer.text, (user.id, &user.name)).await?;
+    let out = assist::store(
+        &st.pool,
+        id,
+        &cfg,
+        &prompt,
+        &answer.text,
+        (user.id, &user.name),
+    )
+    .await?;
     // What gets logged is that a question was asked and where it went — not
     // the dossier: that is stored in full on the alert, and the audit log is
     // not a second copy of the alert data.

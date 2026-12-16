@@ -122,6 +122,20 @@
         <h2>Central server</h2>
         <div class="kv">
           <span class="k">Version</span><span class="mono">{o.server_version}{#if o.server_build}<span class="cell-2" title="First 12 characters of the server file's SHA-256 — compare with sha256sum on the host"> · {o.server_build}</span>{/if}</span>
+          {#if o.server_update}
+            <span class="k">Server update</span>
+            <div>
+              <span class="badge warn">{o.server_update} available</span>
+              <p>Back up the database and server data before updating on the host. Startup applies migrations.</p>
+              <details>
+                <summary>Docker Compose commands</summary>
+                <p>For a prebuilt image, set DEELPE_SERVER_IMAGE in .env to the published image for v{o.server_update} or latest.</p>
+                <code>docker compose pull server &amp;&amp; docker compose up -d --no-build --no-deps server</code>
+                <p>For a source checkout on the release branch</p>
+                <code>git pull --ff-only &amp;&amp; docker compose up -d --build --no-deps server</code>
+              </details>
+            </div>
+          {/if}
           <span class="k">Running since</span><span>{fmtTime(o.server_started)}</span>
           <span class="k">CA fingerprint</span><span class="mono">{o.ca_fingerprint}</span>
           <span class="k">API version</span><span>{o.api_version}</span>
@@ -134,6 +148,7 @@
 {/if}
 
 <style>
+  summary { cursor: pointer; color: var(--accent); }
   /* Only the plotting area itself — everything else is carried by the design system. */
   .chart { display: grid; grid-template-columns: 28px minmax(0, 1fr); gap: 8px; }
   .scale {

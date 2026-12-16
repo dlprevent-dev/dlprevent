@@ -71,6 +71,8 @@ mod tests {
                 path: "/srv/GL".into(),
                 allow: allow.iter().map(|s| s.to_string()).collect(),
                 enforce,
+                linux_copy: Default::default(),
+                windows_copy: None,
             }],
             ..Default::default()
         }
