@@ -550,6 +550,7 @@ mod tests {
             finish_learning: false,
             chrome_enrollment_token: None,
             edge_enrollment_token: None,
+            guard: None,
         });
         let back: AgentState = serde_json::from_str(&serde_json::to_string(&st).unwrap()).unwrap();
         let c = back.central_config.expect("rules survive a restart");

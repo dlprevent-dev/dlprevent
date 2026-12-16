@@ -218,6 +218,7 @@ fn config_wire_format() {
         finish_learning: false,
         chrome_enrollment_token: None,
         edge_enrollment_token: None,
+        guard: None,
     };
     assert_eq!(
         serde_json::to_string(&c).unwrap(),
@@ -251,6 +252,14 @@ fn config_wire_format() {
         old.update_to_sha256, None,
         "an answer without the field orders no update"
     );
+    // The guard's profiles: absent unless ordered.
+    let with_guard = AgentConfig {
+        guard: Some(serde_json::json!({ "version": 7 })),
+        ..old.clone()
+    };
+    assert!(serde_json::to_string(&with_guard)
+        .unwrap()
+        .contains(r#""guard":{"version":7}"#));
     // The learning order: absent unless set, and an answer without it ends
     // no learning phase.
     let finish = AgentConfig {

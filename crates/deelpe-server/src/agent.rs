@@ -623,6 +623,10 @@ async fn report(
             warn!(agent = %agent.name, "could not clear the learning order: {e:#}");
         }
     }
+    let guard = match r.status.as_ref().and_then(|s| s.guard.as_ref()) {
+        Some(g) => crate::api::guard::order(&st.pool, agent.id, g).await?,
+        None => None,
+    };
     let config = AgentConfig {
         api_version: API_VERSION,
         generation: settings.generation,
@@ -640,6 +644,7 @@ async fn report(
         // any token it set, rather than writing an empty string.
         chrome_enrollment_token: none_if_blank(&settings.chrome_enrollment_token),
         edge_enrollment_token: none_if_blank(&settings.edge_enrollment_token),
+        guard,
     };
     Ok(Json(ReportResponse {
         accepted_alerts,
@@ -934,6 +939,7 @@ mod report_tests {
             addrs: Vec::new(),
             arch: arch.into(),
             learn_until: None,
+            guard: None,
         };
         let r = Report {
             api_version: Some(API_VERSION),

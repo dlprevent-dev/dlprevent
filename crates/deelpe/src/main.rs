@@ -3,6 +3,7 @@
 
 mod cage;
 mod daemon;
+mod guard;
 #[cfg(target_os = "linux")]
 mod linux_copy;
 mod ui;

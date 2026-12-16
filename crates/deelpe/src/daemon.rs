@@ -491,6 +491,9 @@ async fn central_loop(
                     addrs: deelpe_core::netaddr::local_addrs(),
                     arch: deelpe_core::central::arch().into(),
                     learn_until: s.learner.status(now).until,
+                    guard: cfg!(target_os = "linux")
+                        .then(|| crate::guard::status(Path::new(crate::guard::STATUS), now))
+                        .flatten(),
                 }),
                 alerts: central::pending_alerts(s.alerts.alerts(), &mut cstate.sent),
                 // Only the server agent reports groups: on an endpoint
@@ -552,6 +555,18 @@ async fn central_loop(
                 // them.
                 if !learn.is_empty() {
                     apply_learn(&st, &mut cstate, &learn).await;
+                }
+                // Not tied to the generation either: it comes back until the
+                // guard reports the version.
+                if let (true, Some(profiles)) = (cfg!(target_os = "linux"), &new_config.guard) {
+                    match crate::guard::write(Path::new(crate::guard::DIR), profiles) {
+                        Ok(true) => {
+                            tracing::info!("central: guard profiles written");
+                            record_change("Central guard profiles written");
+                        }
+                        Ok(false) => {}
+                        Err(e) => tracing::warn!("central: guard profiles not written: {e:#}"),
+                    }
                 }
                 // The operator ended the learning phase in the dashboard —
                 // "Confirm all" from afar. Idempotent: the server stops asking
