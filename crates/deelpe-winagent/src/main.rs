@@ -35,9 +35,9 @@ mod groups;
 /// Whose process raised the alert — on a terminal server, many people's.
 mod procuser;
 #[cfg(windows)]
-mod rights;
-#[cfg(windows)]
 mod quarantine;
+#[cfg(windows)]
+mod rights;
 #[cfg(windows)]
 mod service;
 #[cfg_attr(not(windows), allow(dead_code))]

@@ -920,7 +920,10 @@ mod tests {
         assert_eq!(parse(200, uncounted).unwrap().tokens, Tokens::default());
         assert_eq!(
             parse(200, counted).unwrap().tokens,
-            Tokens { prompt_tokens: 812, completion_tokens: 95 }
+            Tokens {
+                prompt_tokens: 812,
+                completion_tokens: 95
+            }
         );
 
         assert_eq!(parse(401, b"").unwrap_err(), Error::Unauthorized);
@@ -1146,11 +1149,33 @@ mod tests {
             (AUDIT_ACTION, 900, 100),
             ("login", 5000, 5000),
         ] {
-            crate::db::audit(&pool, crate::db::Actor { id: None, name: "t" }, action, serde_json::json!({ "prompt_tokens": p, "completion_tokens": c })).await;
+            crate::db::audit(
+                &pool,
+                crate::db::Actor {
+                    id: None,
+                    name: "t",
+                },
+                action,
+                serde_json::json!({ "prompt_tokens": p, "completion_tokens": c }),
+            )
+            .await;
         }
-        crate::db::audit(&pool, crate::db::Actor { id: None, name: "t" }, AUDIT_TEST, serde_json::json!({ "ok": false })).await;
+        crate::db::audit(
+            &pool,
+            crate::db::Actor {
+                id: None,
+                name: "t",
+            },
+            AUDIT_TEST,
+            serde_json::json!({ "ok": false }),
+        )
+        .await;
         assert_eq!(tokens_used(&pool).await.unwrap(), (3400, 3400));
-        assert_eq!(used_today(&pool).await.unwrap(), 3, "an investigation counts against the budget");
+        assert_eq!(
+            used_today(&pool).await.unwrap(),
+            3,
+            "an investigation counts against the budget"
+        );
     }
 
     #[test]

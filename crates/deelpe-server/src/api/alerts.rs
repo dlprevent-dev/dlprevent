@@ -326,7 +326,12 @@ pub(super) fn describe(q: &AlertQuery) -> String {
     if let Some(t) = q.q.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
         parts.push(format!("search \"{t}\""));
     }
-    for (name, v) in [("verdict", &q.verdict), ("kind", &q.kind), ("reputation", &q.rep), ("origin", &q.origin)] {
+    for (name, v) in [
+        ("verdict", &q.verdict),
+        ("kind", &q.kind),
+        ("reputation", &q.rep),
+        ("origin", &q.origin),
+    ] {
         if let Some(v) = v.as_deref().filter(|v| !v.is_empty()) {
             parts.push(format!("{name} {v}"));
         }

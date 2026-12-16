@@ -283,7 +283,11 @@ mod tests {
             ("AuditRow", audit::AUDIT_COLS, &[]),
             ("Insight", crate::assist::INSIGHT_COLS, &[]),
             // `cached` says whether the row came out of the table or the model.
-            ("Investigation", investigate::INVESTIGATION_COLS, &["cached"]),
+            (
+                "Investigation",
+                investigate::INVESTIGATION_COLS,
+                &["cached"],
+            ),
         ];
         for (iface, cols, extra) in checks {
             let api: Vec<&str> = cols.split(',').map(str::trim).collect();
@@ -652,7 +656,10 @@ mod tests {
         let app = router(state, Router::new());
         let overview = |cookie| get(&app, "/api/overview", cookie);
         assert!(response_json(overview(&viewer).await).await["server_update"].is_null());
-        assert_eq!(response_json(overview(&admin).await).await["server_update"], "1.2.3");
+        assert_eq!(
+            response_json(overview(&admin).await).await["server_update"],
+            "1.2.3"
+        );
         for path in [
             "/api/me",
             "/api/overview",
