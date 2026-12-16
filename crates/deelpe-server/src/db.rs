@@ -660,6 +660,10 @@ macro_rules! verdict_rank {
 /// someone acknowledged it while it was something milder — a denied alarm is
 /// never silenced.
 ///
+/// The same goes for the mail: the worker ticks off a harmless alert without
+/// reporting it. If it turns into an alarm (`mail::ALARM_VERDICTS`) later, it
+/// is due again — otherwise nobody would ever be told.
+///
 /// A stored alert only grows. The id comes from the agent, and whoever holds
 /// its certificate could otherwise resend an old id with `ok` and no files
 /// and erase an exfiltration from the dashboard. So: the verdict only
@@ -706,7 +710,9 @@ const ALERT_UPSERT: &str = concat!(
        acknowledged_at = CASE WHEN alerts.acknowledged_by IS NULL AND NOT $20 THEN NULL \
                               WHEN EXCLUDED.verdict = 'denied' AND alerts.verdict <> 'denied' THEN NULL \
                               ELSE alerts.acknowledged_at END, \
-       acknowledged_by = CASE WHEN EXCLUDED.verdict = 'denied' AND alerts.verdict <> 'denied' THEN NULL ELSE alerts.acknowledged_by END \
+       acknowledged_by = CASE WHEN EXCLUDED.verdict = 'denied' AND alerts.verdict <> 'denied' THEN NULL ELSE alerts.acknowledged_by END, \
+       notified_at = CASE WHEN EXCLUDED.verdict IN ('denied', 'hard_limit', 'deviation') \
+                           AND alerts.verdict NOT IN ('denied', 'hard_limit', 'deviation') THEN NULL ELSE alerts.notified_at END \
      RETURNING (xmax = 0) AS inserted"
 );
 
@@ -1282,6 +1288,17 @@ mod tests {
             .fetch_one(&pool)
         };
         upsert("new").await.unwrap();
+        // The mail worker has looked at it and had nothing to report.
+        sqlx::query("UPDATE alerts SET notified_at = now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let mail_due = || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT notified_at IS NULL FROM alerts WHERE external_id = 'a1'",
+            )
+            .fetch_one(&pool)
+        };
         sqlx::query("UPDATE alerts SET acknowledged_at = now(), acknowledged_by = $1")
             .bind(admin)
             .execute(&pool)
@@ -1292,10 +1309,17 @@ mod tests {
             !open().await.unwrap(),
             "an acknowledged alert stays acknowledged"
         );
+        assert!(!mail_due().await.unwrap(), "still nothing to report");
         upsert("denied").await.unwrap();
         assert!(open().await.unwrap(), "a denied alarm is never silenced");
+        assert!(mail_due().await.unwrap(), "what became an alarm is mailed");
+        sqlx::query("UPDATE alerts SET notified_at = now()")
+            .execute(&pool)
+            .await
+            .unwrap();
         upsert("denied").await.unwrap();
         assert!(open().await.unwrap());
+        assert!(!mail_due().await.unwrap(), "one alarm, one mail");
     }
 
     /// Whoever holds an agent's certificate — local admin, malware as
