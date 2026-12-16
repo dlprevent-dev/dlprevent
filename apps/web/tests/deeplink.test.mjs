@@ -20,3 +20,20 @@ test('the link from an alert email names exactly one alert', async () => {
     await server.close();
   }
 });
+
+// A row on the overview opens its alert through the same link. The query must
+// not end up in the route, or no page matches it.
+test('going to one alert keeps the query out of the route', async () => {
+  globalThis.location = { pathname: '/', search: '' };
+  globalThis.window = { addEventListener() {} };
+  globalThis.history = { pushState(_s, _t, url) { const u = new URL(url, 'http://x'); location.pathname = u.pathname; location.search = u.search; } };
+  const server = await createServer({ server: { middlewareMode: true }, logLevel: 'error' });
+  try {
+    const { go, route, deepLinkAlert } = await server.ssrLoadModule('/src/lib/router.svelte.ts');
+    go('/alerts?alert=42');
+    assert.equal(route.path, '/alerts');
+    assert.equal(deepLinkAlert(location.search), 42);
+  } finally {
+    await server.close();
+  }
+});
