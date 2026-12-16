@@ -33,6 +33,21 @@ interface Detail {
   sender_read_directly?: boolean;
 }
 
+/** The sentence of an LLM guard finding (`correlate.rs`, `on_guard`). */
+const GUARD = /^LLM guard: (\d+) × (.+?), rules (.*?)(?:, (\d+) refused)?(?:, model (.+?))?(?:, route (.+))?$/;
+
+/** What the LLM guard found. It has no files, no destination and no process
+ *  chain; all it knows is in `via`. Only metadata: the guard never passes on
+ *  the text it judged. */
+export interface GuardFinding { what: string; count: number; refused: number; rules: string; model?: string; route?: string }
+
+export function viaOf(a: Alert): string { return ((a.detail ?? {}) as Detail).via ?? ''; }
+
+export function guardOf(a: Alert): GuardFinding | null {
+  const m = a.kind === 'endpoint' ? GUARD.exec(viaOf(a)) : null;
+  return m && { what: m[2].replace(/^./, (c) => c.toUpperCase()), count: Number(m[1]), refused: Number(m[4] ?? 0), rules: m[3], model: m[5], route: m[6] };
+}
+
 /** The chain of an alert, as nodes from source to destination.
  *
  *  Built from what the alert carries anyway: files, `via`, process and
@@ -40,10 +55,11 @@ interface Detail {
  *  one intermediate step named by `via` cannot be got out of it.
  *
  *  Empty for everything without a process chain: the file server's access
- *  alerts tally who read how much and know no sender.
+ *  alerts tally who read how much and know no sender, and the LLM guard
+ *  judges text, not a process.
  */
 export function chainOf(a: Alert): ChainNode[] {
-  if (a.kind !== 'endpoint' || !a.process) return [];
+  if (a.kind !== 'endpoint' || !a.process || viaOf(a).startsWith('LLM guard: ')) return [];
   const d = (a.detail ?? {}) as Detail;
   const via = (d.via ?? '').replace(LINK_LOCAL, '');
   const out: ChainNode[] = [];
