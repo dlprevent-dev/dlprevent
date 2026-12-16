@@ -138,9 +138,11 @@ pub struct GuardEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
     pub model: Option<String>,
-    /// The tool whose result or definition it was.
+    /// The tool whose result or definition it was, or the one the answer
+    /// called against the guard's tool lists.
     pub origin: Option<String>,
-    /// The rules that fired, strongest first as the guard lists them.
+    /// The rules that fired, strongest first as the guard lists them, each
+    /// once.
     pub rules: Vec<String>,
     /// The first rule's reason.
     pub reason: Option<String>,
