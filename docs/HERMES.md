@@ -48,7 +48,9 @@ any other program.
   A tool the model called against the guard's tool lists is named
   (*Call to denied tool cronjob_manage*, *Call to unlisted tool
   mcp__github__create_issue*) and has a row of its own, also when Hermes
-  called it through its `tool_call`.
+  called it through its `tool_call`. If the route has a
+  [profile of the guard](https://github.com/dlprevent-dev/dlprevent-guard#profiles),
+  the alert says which.
 - **A `denied` alert per refused open** in a guarded folder, naming the
   program (`cat`, `bash`, `python3` …) and the file.
 

@@ -79,11 +79,13 @@ test('an LLM guard finding is taken out of its sentence and has no process chain
     const guard = (via) => alert({ process: 'dlprevent-guard', path: null, files: [], file_count: 0, remote: null, detail: { pid: 0, via } });
 
     const full = guard('LLM guard: 3 × prompt injection in the result of tool web_extract, rules ignore_prior, pii_detection, 2 refused, model openai/gpt-5, route openrouter');
-    assert.deepEqual(guardOf(full), { what: 'Prompt injection in the result of tool web_extract', count: 3, refused: 2, rules: 'ignore_prior, pii_detection', model: 'openai/gpt-5', route: 'openrouter' });
+    assert.deepEqual(guardOf(full), { what: 'Prompt injection in the result of tool web_extract', count: 3, refused: 2, rules: 'ignore_prior, pii_detection', model: 'openai/gpt-5', route: 'openrouter', profile: undefined });
     assert.deepEqual(chainOf(full), []);
 
-    const tool = guardOf(guard('LLM guard: 2 × call to denied tool mcp__fw__delete_rule, rules tool_denied, 2 refused, model m, route homelab'));
-    assert.deepEqual([tool.what, tool.rules, tool.refused, tool.route], ['Call to denied tool mcp__fw__delete_rule', 'tool_denied', 2, 'homelab']);
+    const tool = guardOf(guard('LLM guard: 2 × call to denied tool mcp__fw__delete_rule, rules tool_denied, 2 refused, model m, route homelab, profile operator'));
+    assert.deepEqual([tool.what, tool.rules, tool.refused, tool.route, tool.profile], ['Call to denied tool mcp__fw__delete_rule', 'tool_denied', 2, 'homelab', 'operator']);
+    const unrouted = guardOf(guard('LLM guard: 1 × call to unlisted tool terminal, rules tool_not_allowlisted, model m, profile research'));
+    assert.deepEqual([unrouted.model, unrouted.route, unrouted.profile], ['m', undefined, 'research']);
 
     const bare = guardOf(guard("LLM guard: 1 × the user's prompt, rules role_impersonation"));
     assert.deepEqual([bare.rules, bare.refused, bare.model, bare.route], ['role_impersonation', 0, undefined, undefined]);

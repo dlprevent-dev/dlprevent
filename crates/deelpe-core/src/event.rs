@@ -137,6 +137,10 @@ pub struct GuardEvent {
     /// Named route from `GUARD_UPSTREAMS` (`openrouter`, `deepseek`, …), if used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
+    /// The guard's profile that judged it (`GUARD_PROFILE_<NAME>`), if the
+    /// route has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
     pub model: Option<String>,
     /// The tool whose result or definition it was, or the one the answer
     /// called against the guard's tool lists.

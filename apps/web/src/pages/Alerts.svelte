@@ -528,6 +528,7 @@
                   <span class="k">Rules</span><span class="mono">{g.rules || '–'}</span>
                   <span class="k">Seen</span><span>{g.count} ×, {g.refused ? `${g.refused} refused by the guard` : 'reported only, not refused'}</span>
                   <span class="k">Model</span><span class="mono">{g.model ?? 'unknown'}{#if g.route}<span class="muted">{' via '}{g.route}</span>{/if}</span>
+                  {#if g.profile}<span class="k">Profile</span><span class="mono">{g.profile}</span>{/if}
                   <span class="k">Text</span><span class="muted">Not kept: the guard passes on what it found and where, never the prompt or the answer.</span>
                 {:else}
                 {#if viaOf(a)}<span class="k">How</span><span>{viaOf(a)}</span>{/if}

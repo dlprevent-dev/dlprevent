@@ -67,6 +67,7 @@ pub fn parse_line(line: &str) -> Option<GuardEvent> {
         verdict: s("verdict")?,
         blocked: v["action"].as_str() == Some("blocked"),
         upstream: s("upstream"),
+        profile: s("profile"),
         model: s("model"),
         origin: s("origin"),
         rules,
@@ -107,12 +108,14 @@ mod tests {
                 .unwrap()
                 .blocked
         );
-        assert_eq!(g.upstream, None);
-        let routed = LINE.replace(r#""model":"m""#, r#""upstream":"openrouter","model":"m""#);
-        assert_eq!(
-            parse_line(&routed).unwrap().upstream.as_deref(),
-            Some("openrouter")
+        assert_eq!((g.upstream, g.profile), (None, None));
+        let routed = LINE.replace(
+            r#""model":"m""#,
+            r#""upstream":"openrouter","model":"m","profile":"home""#,
         );
+        let routed = parse_line(&routed).unwrap();
+        assert_eq!(routed.upstream.as_deref(), Some("openrouter"));
+        assert_eq!(routed.profile.as_deref(), Some("home"));
     }
 
     #[test]
