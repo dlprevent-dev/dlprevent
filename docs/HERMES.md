@@ -57,9 +57,11 @@ any other program.
 What you do **not** see: a message like "hi" produces nothing — only tool
 calls are logged, and only findings become alerts.
 
-Expect some flags that are not attacks: `PII detected` when an email address
-or a phone number is in the conversation (it is on its way to the provider —
-whether that matters is yours to judge), and `cipher_payload` on a subagent's
+An email, phone or IP address in the conversation, a link into your own network
+or a photo is no alert either: the guard keeps those in `hints.jsonl` beside the
+verdict log. `"report_hints": true` in a profile makes alerts of them.
+
+Expect some flags that are not attacks, such as `cipher_payload` on a subagent's
 instructions, which Hermes writes itself and which carry format strings like
 `'+%Y-%m-%d %H:%M'`. In flag mode they are notices; mark them done.
 
