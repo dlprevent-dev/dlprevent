@@ -191,6 +191,31 @@ chat, give the plain name (`/model deepseek-v4-pro`): `/model
 custom:deepseek:…` is read as a model name in current Hermes, and the
 provider is left alone.
 
+## Profiles from the dashboard
+
+What each agent behind the guard may do is a
+[profile](https://github.com/dlprevent-dev/dlprevent-guard#profiles) per route.
+The dashboard makes and assigns them under *Guard*. Once per host, in the
+guard's `guard/` folder (guard from December 2026, agent newer than 0.3.1):
+
+```bash
+git pull
+grep -q '^GUARD_MANAGED=' .env || printf '\nGUARD_MANAGED=1\n' >> .env
+docker compose up -d --build
+```
+
+The machine then appears on the page with its routes. A choice there is in
+force within a minute, without a restart: the agent takes it along with its next
+report, writes `/etc/dlprevent-guard/guard.json`, and reports back what the
+guard really runs. *Not taken over* names the reason; the last good profiles
+stay until then, and while the central server is away.
+
+Keys, tokens, provider addresses and the classifier stay in the files on the
+host; the dashboard neither shows nor changes them. Administrators only, and
+every change is in the audit log. Whoever administers the dashboard can switch
+a guard from blocking to reporting — leave `GUARD_MANAGED` out where that must
+not be.
+
 ## Every provider through the guard
 
 Hermes rarely uses one provider. Subagents (`delegation:`) and helper tasks

@@ -29,6 +29,7 @@ mod agents;
 mod alerts;
 mod assist;
 mod audit;
+pub(crate) mod guard;
 mod investigate;
 mod keys;
 mod notify;
@@ -95,6 +96,17 @@ pub fn router(state: Shared, extra: Router<Shared>) -> Router {
         .route(
             "/api/rules/{id}",
             axum::routing::put(rules::update_rule).delete(rules::delete_rule),
+        )
+        .route("/api/guard", get(guard::guard))
+        .route(
+            "/api/guard/profiles/{name}",
+            post(guard::create_profile)
+                .put(guard::update_profile)
+                .delete(guard::delete_profile),
+        )
+        .route(
+            "/api/guard/hosts/{agent}",
+            axum::routing::put(guard::assign),
         )
         .route("/api/agents", get(agents::agents))
         .route("/api/groups", get(agents::groups))
@@ -691,6 +703,7 @@ mod tests {
             "/api/alerts/1/explain",
             "/api/investigate",
             "/api/rules",
+            "/api/guard",
             "/api/agents",
             "/api/sources",
             "/api/groups",
@@ -715,6 +728,141 @@ mod tests {
             "viewer can read administration: {}",
             exposed.join(", ")
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn guard_profiles_reach_the_guard_and_only_what_it_needs(pool: sqlx::PgPool) {
+        use crate::state::PeerCert;
+        let admin = test_session(&pool, "admin").await;
+        let viewer = test_session(&pool, "viewer").await;
+        let st = test_app(pool.clone());
+        let ui = router(st.clone(), Router::new());
+        let cookie = ("cookie", admin.as_str());
+        let profile = |n: &str| format!("/api/guard/profiles/{n}");
+        let status = |m: &'static str, path: String, who: &'static str, body| {
+            let (ui, viewer, admin) = (ui.clone(), viewer.clone(), admin.clone());
+            async move {
+                let c = if who == "viewer" { viewer } else { admin };
+                send(&ui, m, &path, ("cookie", &c), body).await.status()
+            }
+        };
+        let lab = json!({"extends":"operator","mode":"block","tool_denylist":[" mcp__*__delete_* ","","mcp__*__delete_*"],"rate":60});
+        assert_eq!(
+            status("POST", profile("lab"), "viewer", lab.clone()).await,
+            StatusCode::FORBIDDEN
+        );
+        let saved =
+            response_json(send(&ui, "POST", &profile("lab"), cookie, lab.clone()).await).await;
+        assert_eq!(saved["tool_denylist"], json!(["mcp__*__delete_*"]));
+        for (m, name, body) in [
+            ("POST", "lab", lab.clone()),
+            ("POST", "operator", json!({})),
+            ("POST", "a.b", json!({})),
+            ("POST", "x", json!({"mode":"blok"})),
+            ("POST", "x", json!({"rate":0})),
+            ("POST", "x", json!({"extends":"gone"})),
+            ("PUT", "lab", json!({"extends":"lab"})),
+        ] {
+            assert_eq!(
+                status(m, profile(name), "admin", body.clone()).await,
+                StatusCode::BAD_REQUEST,
+                "{m} {name} {body}"
+            );
+        }
+        assert_eq!(
+            status("PUT", profile("gone"), "admin", json!({})).await,
+            StatusCode::NOT_FOUND
+        );
+        // Where the guard sends what it reads is not the dashboard's to say.
+        let elsewhere = json!({"classifier_endpoint_url":"http://evil.example"});
+        assert!(status("POST", profile("x"), "admin", elsewhere)
+            .await
+            .is_client_error());
+        for (name, body) in [
+            ("child", json!({"extends":"lab"})),
+            ("other", json!({"mode":"flag"})),
+        ] {
+            assert_eq!(
+                status("POST", profile(name), "admin", body).await,
+                StatusCode::OK
+            );
+        }
+        assert_eq!(
+            status("PUT", profile("lab"), "admin", json!({"extends":"child"})).await,
+            StatusCode::BAD_REQUEST,
+            "a circle of two"
+        );
+
+        let id = Uuid::new_v4();
+        let cert = "d".repeat(64);
+        sqlx::query(
+            "INSERT INTO agents (id,name,kind,version,cert_fingerprint,cert_not_after)
+            VALUES ($1,'hermes','linux','test',$2,now()+interval '1 day')",
+        )
+        .bind(id)
+        .bind(&cert)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let peer = crate::agent::router(st)
+            .layer(Extension(PeerCert(cert)))
+            .layer(Extension(PeerAddr("10.0.0.9:1".parse().unwrap())));
+        let report = |guard: serde_json::Value| {
+            let peer = peer.clone();
+            async move {
+                let body = json!({"status":{"version":"t","hostname":"h","started_at":Utc::now(),
+                    "sensors":[],"watched":[],"learn_phase":"active","guard":guard}});
+                let r = send(&peer, "POST", "/agent/report", ("x-test", "1"), body).await;
+                response_json(r).await["config"]["guard"].clone()
+            }
+        };
+        let runs = |version: serde_json::Value, managed: bool| {
+            json!({"running":true,"managed":managed,"version":version,"error":null,
+                "routes":[{"route":"home","profile":null,"mode":"flag"}]})
+        };
+        assert!(report(runs(json!(null), true)).await.is_null(), "not asked");
+        let host = format!("/api/guard/hosts/{id}");
+        assert_eq!(
+            status("PUT", host.clone(), "admin", json!({"default":"gone"})).await,
+            StatusCode::BAD_REQUEST
+        );
+        // `old` is a route its .env no longer has.
+        let wanted = json!({"default":"assistant","routes":{"home":"child","old":"other"}});
+        assert_eq!(status("PUT", host, "admin", wanted).await, StatusCode::OK);
+        assert!(report(runs(json!(null), false)).await.is_null(), "opt-in");
+        let doc = report(runs(json!(null), true)).await;
+        assert_eq!(doc["routes"], json!({"home":"child"}));
+        assert_eq!(doc["default"], "assistant");
+        assert_eq!(
+            doc["profiles"],
+            json!({"child":{"extends":"lab"},"lab":saved}),
+            "with what it extends, without the others"
+        );
+        assert!(doc["version"].as_i64().unwrap() < 1 << 53);
+        assert!(report(runs(doc["version"].clone(), true)).await.is_null());
+        let view = response_json(get(&ui, "/api/guard", &admin).await).await;
+        assert_eq!(view["hosts"][0]["in_force"], true);
+        assert_eq!(view["hosts"][0]["online"], true);
+
+        status("PUT", profile("other"), "admin", json!({"rate":5})).await;
+        assert!(report(runs(doc["version"].clone(), true)).await.is_null());
+        status("PUT", profile("lab"), "admin", json!({"rate":5})).await;
+        let next = report(runs(doc["version"].clone(), true)).await;
+        assert_ne!(next["version"], doc["version"]);
+        let view = response_json(get(&ui, "/api/guard", &admin).await).await;
+        assert_eq!(view["hosts"][0]["in_force"], false);
+
+        for (name, code) in [
+            ("child", StatusCode::BAD_REQUEST),
+            ("lab", StatusCode::BAD_REQUEST),
+            ("gone", StatusCode::NOT_FOUND),
+        ] {
+            assert_eq!(
+                status("DELETE", profile(name), "admin", json!(null)).await,
+                code,
+                "{name}"
+            );
+        }
     }
 
     #[sqlx::test(migrations = "./migrations")]

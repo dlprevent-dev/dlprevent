@@ -196,6 +196,34 @@ pub struct AgentStatus {
     /// older agents.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub learn_until: Option<DateTime<Utc>>,
+    /// The LLM guard on this machine, if there is one that says how it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<GuardStatus>,
+}
+
+/// What `dlprevent-guard` writes into its `status.json`: the profile in force
+/// on each route. Names and modes, never a key.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuardStatus {
+    /// The agent's word, not the file's: whether it was written just now.
+    pub running: bool,
+    /// `GUARD_MANAGED=1`: it takes profiles from the dashboard.
+    pub managed: bool,
+    /// Which of the dashboard's versions is in force.
+    pub version: Option<i64>,
+    /// Why the newest one is not.
+    pub error: Option<String>,
+    pub routes: Vec<GuardRoute>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuardRoute {
+    /// `None`: the default provider, `/v1/…`.
+    pub route: Option<String>,
+    pub profile: Option<String>,
+    pub mode: Option<String>,
 }
 
 /// This program's architecture in Debian's spelling — the name the `.deb`
@@ -477,6 +505,12 @@ pub struct AgentConfig {
     pub chrome_enrollment_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edge_enrollment_token: Option<String>,
+    /// The LLM guard's profiles, word for word what the agent writes to the
+    /// file the guard reads. There only while the guard reports another
+    /// version than this one, so not tied to the generation. Linux only;
+    /// older agents keep reading the answer and ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guard: Option<serde_json::Value>,
 }
 
 /// What is to happen with the pair of an alert. Corresponds to the socket
