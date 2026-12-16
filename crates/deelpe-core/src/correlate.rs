@@ -1693,6 +1693,7 @@ impl Correlator {
             "tool_not_allowlisted" => Some(format!("call to unlisted tool{named}")),
             "tool_call_unreadable" => Some("call to a tool it does not name".to_string()),
             "model_not_allowed" => Some("request for a model that is not allowed".to_string()),
+            "route_token_wrong" => Some("request without the route's token".to_string()),
             "rate_limited" => Some("request over the rate limit".to_string()),
             "tool_definition_changed" => Some(format!(
                 "change to the definition of tool {tool} since it was let through"
@@ -4711,6 +4712,12 @@ mod tests {
                 "request for a model that is not allowed",
             ),
             ("input", "rate_limited", true, "request over the rate limit"),
+            (
+                "input",
+                "route_token_wrong",
+                true,
+                "request without the route's token",
+            ),
             (
                 "tool_definition",
                 "tool_definition_changed",
