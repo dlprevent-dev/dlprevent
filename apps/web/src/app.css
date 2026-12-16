@@ -187,6 +187,7 @@ a.stat:hover { background: var(--panel-2); text-decoration: none; }
 table { width: 100%; border-collapse: collapse; }
 th { text-align: left; font-size: 10px; color: var(--muted); font-weight: 700; padding: 0; border-bottom: 1px solid var(--border-strong); white-space: nowrap; background: var(--panel); position: sticky; top: 0; z-index: 1; font-family: var(--font-mono); }
 th > .th { padding: 7px 12px; display: block; letter-spacing: 0.12em; text-transform: uppercase; }
+th.num { font-size: 10px; }
 th.num > .th { text-align: right; }
 th button.sortbtn {
   width: 100%; border: 0; background: none; cursor: pointer; padding: 7px 12px; display: flex; align-items: center; gap: 5px;
@@ -209,6 +210,9 @@ tr.sub > td { background: var(--panel-2); border-bottom: 1px solid var(--border-
 .nowrap { white-space: nowrap; font-family: var(--font-mono); font-size: 12px; }
 .ellipsis { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cell-2 { font-size: 11.5px; color: var(--muted); margin-top: 1px; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Wraps, inside a tool or rule name too: one long name must not push the
+   verdict out of the table. */
+.finding { min-width: 150px; max-width: 320px; white-space: normal; overflow-wrap: anywhere; }
 
 /* ---------- Badges, chips ---------- */
 /* Rectangular and in capitals: a stamp, not a pill. */

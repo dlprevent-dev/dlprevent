@@ -353,6 +353,8 @@ struct Touched {
     copies: Vec<PathBuf>,
 }
 
+type GuardKey = (String, String, Option<String>, Option<String>);
+
 /// One alert per kind of guard finding while the touch deadline runs.
 #[derive(Debug)]
 struct GuardAlert {
@@ -577,8 +579,9 @@ pub struct Correlator {
     arrivals: HashMap<(u32, PathBuf), Arrival>,
     /// (PID, guarded folder) → running alert about refused opens.
     blocked_alerts: HashMap<(u32, PathBuf), LocalAlert>,
-    /// (direction, rules) → running alert about the LLM guard's verdicts.
-    guard_alerts: HashMap<(String, String), GuardAlert>,
+    /// (direction, rules, route, refused tool) → running alert about the LLM
+    /// guard's verdicts.
+    guard_alerts: HashMap<GuardKey, GuardAlert>,
     /// Recent tool calls of an AI agent, oldest first ([`crate::agent`]).
     agent_calls: VecDeque<AgentEvent>,
     /// Recent program starts and file accesses, for a call logged after
@@ -1639,13 +1642,31 @@ impl Correlator {
     /// alert names the guard as its sender and says the rest in `via` —
     /// the same row format the dashboard already shows.
     ///
-    /// One row per direction and set of rules while the touch deadline
-    /// runs: in flag mode the same false positive can fire on every turn,
-    /// and one row counting up beats a table full of copies.
+    /// One row per direction, set of rules and route while the touch
+    /// deadline runs: in flag mode the same false positive can fire on every
+    /// turn, and one row counting up beats a table full of copies. A route
+    /// is an agent of its own, and so is each tool called against the tool
+    /// lists: folded together, the row would name only the last one.
     fn on_guard(&mut self, g: &GuardEvent) -> Option<Outcome> {
         let ttl = self.touch_ttl();
         self.guard_alerts.retain(|_, a| g.at - a.last_at <= ttl);
-        let key = (g.direction.clone(), g.rules.join(","));
+        // Only these two: elsewhere `origin` can be the id of a single call.
+        let refused_tool = g
+            .rules
+            .iter()
+            .any(|r| r == "tool_denied" || r == "tool_not_allowlisted")
+            .then(|| g.origin.clone())
+            .flatten();
+        // A guard from before it named the tool leaves it out.
+        let named = refused_tool
+            .as_ref()
+            .map_or(String::new(), |t| format!(" {t}"));
+        let key = (
+            g.direction.clone(),
+            g.rules.join(","),
+            g.upstream.clone(),
+            refused_tool,
+        );
         let is_new = !self.guard_alerts.contains_key(&key);
         if is_new {
             let id = self.take_id();
@@ -1668,6 +1689,9 @@ impl Correlator {
         // Some rules are not about what the text says, so they name the
         // finding themselves; everything else is worded by direction.
         let by_rule = g.rules.iter().find_map(|r| match r.as_str() {
+            "tool_denied" => Some(format!("call to denied tool{named}")),
+            "tool_not_allowlisted" => Some(format!("call to unlisted tool{named}")),
+            "tool_call_unreadable" => Some("call to a tool it does not name".to_string()),
             "model_not_allowed" => Some("request for a model that is not allowed".to_string()),
             "rate_limited" => Some("request over the rate limit".to_string()),
             "tool_definition_changed" => Some(format!(
@@ -4618,6 +4642,56 @@ mod tests {
         assert_eq!(
             r.via.as_deref(),
             Some("LLM guard: 1 × the model's answer or tool call, rules agent_exfil_service, 1 refused, model m, route openrouter")
+        );
+    }
+
+    #[test]
+    fn a_refused_tool_is_named_and_gets_a_row_of_its_own() {
+        let mut c = Correlator::new(cfg());
+        let now = Utc::now();
+        let mut call = |rule: &str, tool: Option<&str>, route: &str| {
+            let o = c
+                .ingest(&Event::Guard(crate::event::GuardEvent {
+                    at: now,
+                    direction: "output".into(),
+                    verdict: "block".into(),
+                    blocked: true,
+                    upstream: Some(route.into()),
+                    model: Some("m".into()),
+                    origin: tool.map(Into::into),
+                    rules: vec![rule.into()],
+                    reason: None,
+                }))
+                .unwrap();
+            (o.id, o.via.clone().unwrap())
+        };
+        let (cron, via) = call("tool_denied", Some("cronjob_manage"), "home");
+        assert_eq!(via, "LLM guard: 1 × call to denied tool cronjob_manage, rules tool_denied, 1 refused, model m, route home");
+        let (vault, via) = call("tool_denied", Some("browser_vault"), "home");
+        assert!(
+            via.contains("1 × call to denied tool browser_vault"),
+            "{via}"
+        );
+        assert_ne!(cron, vault, "another tool, another row");
+        let (other, _) = call("tool_denied", Some("cronjob_manage"), "coder");
+        assert_ne!(cron, other, "another route is another agent");
+        let (again, via) = call("tool_denied", Some("cronjob_manage"), "home");
+        assert_eq!(cron, again);
+        assert!(
+            via.contains("2 × call to denied tool cronjob_manage"),
+            "{via}"
+        );
+        let (_, via) = call("tool_not_allowlisted", Some("mcp__fw__add"), "home");
+        assert!(
+            via.contains("call to unlisted tool mcp__fw__add, rules"),
+            "{via}"
+        );
+        let (_, via) = call("tool_denied", None, "home");
+        assert!(via.contains("1 × call to denied tool, rules"), "{via}");
+        let (_, via) = call("tool_call_unreadable", None, "home");
+        assert!(
+            via.contains("call to a tool it does not name, rules"),
+            "{via}"
         );
     }
 

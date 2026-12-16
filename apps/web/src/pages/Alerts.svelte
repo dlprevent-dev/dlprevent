@@ -494,10 +494,11 @@
               <div class="cell-2">{a.kind === 'access' ? 'Access' : 'Endpoint'}</div>
             </td>
             <td><div class="ellipsis">{a.user_display ?? a.process ?? '–'}</div>{#if a.remote && a.kind === 'access'}<div class="cell-2">from {a.remote}</div>{:else if a.user_display && a.process}<div class="cell-2">{a.process}</div>{/if}</td>
-            <td><div class="ellipsis" title={g?.what}>{a.path ?? g?.what ?? '–'}</div>{#if a.remote && a.kind === 'endpoint'}<div class="cell-2">→ {a.remote}{#if destOf(a)}<span class="dest"> {destOf(a)}</span>{/if}</div>{/if}</td>
-            <td class="num">{a.file_count}</td>
-            <td class="num">{fmtBytes(a.bytes)}</td>
-            <td><span class="badge {verdictClass(a.verdict)}">{verdictLabel(a.verdict)}</span>{#if iv}<span class="badge {iv.tone} did" title="What the agent did. The verdict beside it only judges the destination.">{iv.label}</span>{/if}{#if a.reason}<div class="cell-2" style="max-width:240px;white-space:normal">{a.reason}</div>{/if}</td>
+            <td>{#if g}<div class="finding">{g.what}</div>{:else}<div class="ellipsis">{a.path ?? '–'}</div>{/if}{#if a.remote && a.kind === 'endpoint'}<div class="cell-2">→ {a.remote}{#if destOf(a)}<span class="dest"> {destOf(a)}</span>{/if}</div>{/if}</td>
+            <!-- The guard judges text: it has no files and no volume. -->
+            <td class="num">{g ? '–' : a.file_count}</td>
+            <td class="num">{g ? '–' : fmtBytes(a.bytes)}</td>
+            <td><span class="badge {verdictClass(a.verdict)}">{verdictLabel(a.verdict)}</span>{#if iv}<span class="badge {iv.tone} did" title="What the agent did. The verdict beside it only judges the destination.">{iv.label}</span>{/if}{#if a.reason}<div class="cell-2 finding" style="max-width:240px">{a.reason}</div>{/if}</td>
             <td class="nowrap">{#if a.acknowledged_at}<span class="badge ok"><Icon name="check" size={12} /> done</span>{:else}<span class="badge warn">open</span>{/if}</td>
             <td class="nowrap">
               {#if repOf(a)}

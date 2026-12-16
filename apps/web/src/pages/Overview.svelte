@@ -64,7 +64,7 @@
             {#each o.recent as a}
               {@const g = guardOf(a)}
               <tr class="click" onclick={() => go(`/alerts?alert=${a.id}`)}>
-                <td class="nowrap">{fmtTime(a.last_at ?? a.at)}</td>
+                <td><div class="mono" style="min-width:90px">{fmtTime(a.last_at ?? a.at)}</div></td>
                 <td>
                   <button class="linkish" onclick={(e) => { e.stopPropagation(); showAlertsFor(originOf(a)); }} title="Show only alerts from {a.origin_name}">{a.origin_name}</button>
                 </td>
@@ -72,9 +72,9 @@
                 <td>
                   {#if g}
                     <!-- Wraps, so that the verdict stays in view. -->
-                    <div>{g.what}</div>
-                    <div class="cell-2" style="white-space:normal">{g.refused ? 'refused by guard' : 'reported only'} · {g.rules || '–'}</div>
-                  {:else}<div class="ellipsis">{a.path ?? a.remote ?? '–'}</div>{/if}
+                    <div class="finding">{g.what}</div>
+                    <div class="cell-2 finding">{g.refused ? 'refused by guard' : 'reported only'} · {g.rules || '–'}</div>
+                  {:else}<div class="ellipsis" style="max-width:180px" title={a.path ?? a.remote}>{a.path ?? a.remote ?? '–'}</div>{/if}
                 </td>
                 <!-- The guard judges text: it has no files and no volume. -->
                 <td class="num">{g ? '–' : a.file_count}</td>

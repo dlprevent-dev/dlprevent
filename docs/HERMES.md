@@ -44,7 +44,11 @@ any other program.
   data on their way to the model, a command in the model's answer that
   carries data out. `new` in flag mode, `denied` when the guard refused the
   request. The same rules in the same direction count up in one row for 10
-  minutes.
+  minutes, one row per guard route — with a route per agent, per agent.
+  A tool the model called against the guard's tool lists is named
+  (*Call to denied tool cronjob_manage*, *Call to unlisted tool
+  mcp__github__create_issue*) and has a row of its own, also when Hermes
+  called it through its `tool_call`.
 - **A `denied` alert per refused open** in a guarded folder, naming the
   program (`cat`, `bash`, `python3` …) and the file.
 

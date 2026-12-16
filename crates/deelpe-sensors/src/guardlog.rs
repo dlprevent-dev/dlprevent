@@ -50,6 +50,15 @@ pub fn parse_line(line: &str) -> Option<GuardEvent> {
     let v: Value = serde_json::from_str(line).ok()?;
     let s = |k: &str| v[k].as_str().map(str::to_string);
     let layers = v["layers"].as_array().cloned().unwrap_or_default();
+    // Two denied tools in one answer are two layers of the same rule.
+    let mut rules: Vec<String> = Vec::new();
+    for l in &layers {
+        if let Some(r) = l["rule"].as_str().or(l["layer"].as_str()) {
+            if !rules.iter().any(|x| x == r) {
+                rules.push(r.to_string());
+            }
+        }
+    }
     Some(GuardEvent {
         at: s("at")
             .and_then(|t| DateTime::parse_from_rfc3339(&t).ok())
@@ -60,15 +69,7 @@ pub fn parse_line(line: &str) -> Option<GuardEvent> {
         upstream: s("upstream"),
         model: s("model"),
         origin: s("origin"),
-        rules: layers
-            .iter()
-            .filter_map(|l| {
-                l["rule"]
-                    .as_str()
-                    .or(l["layer"].as_str())
-                    .map(str::to_string)
-            })
-            .collect(),
+        rules,
         reason: layers
             .first()
             .and_then(|l| l["reason"].as_str())
@@ -112,6 +113,14 @@ mod tests {
             parse_line(&routed).unwrap().upstream.as_deref(),
             Some("openrouter")
         );
+    }
+
+    #[test]
+    fn a_rule_that_fired_twice_is_listed_once() {
+        let line = r#"{"at":"2026-12-16T10:00:00Z","direction":"output","verdict":"block","action":"blocked","origin":"cronjob_manage","chars":9,"layers":[{"layer":"tool_governance","rule":"tool_denied","verdict":"block","reason":"Tool \"cronjob_manage\" is on the deny list."},{"layer":"tool_governance","rule":"tool_denied","verdict":"block","reason":"Tool \"browser_vault\" is on the deny list."}]}"#;
+        let g = parse_line(line).unwrap();
+        assert_eq!(g.rules, ["tool_denied"]);
+        assert_eq!(g.origin.as_deref(), Some("cronjob_manage"));
     }
 
     #[test]
