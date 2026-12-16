@@ -323,9 +323,17 @@ pub struct AlertLine {
     pub score: Option<i32>,
     #[sqlx(default)]
     pub country_code: Option<String>,
+    /// How it happened, as a sentence. For an LLM guard alert this is the
+    /// only field that says anything (see [`Guard`]).
+    pub via: Option<String>,
+    /// `endpoint` or `access`. The file server's access alerts know no
+    /// destination: there `remote` is the client the access came **from**.
+    pub kind: String,
+    /// The latest report about it, if there was more than one.
+    pub last_at: Option<DateTime<Utc>>,
 }
 
-const ALERT_LINE_COLS: &str = "id, at, origin_name, verdict, reason, user_display, process, path, file_count, bytes, remote, received_at";
+const ALERT_LINE_COLS: &str = "id, at, origin_name, verdict, reason, user_display, process, path, file_count, bytes, remote, received_at, detail->>'via' AS via, kind, last_at";
 
 /// An agent that stopped reporting — or is back.
 #[derive(Debug, Clone, FromRow)]
@@ -394,13 +402,74 @@ fn reputation_note(a: &AlertLine) -> String {
     }
 }
 
-/// Who or what triggered the flow: for access alerts the user, for
-/// endpoint alerts the process.
-fn who(a: &AlertLine) -> &str {
-    a.user_display
-        .as_deref()
-        .or(a.process.as_deref())
-        .unwrap_or("—")
+/// Who or what triggered the flow: the user, the process, or both where
+/// the agent knows both.
+fn who(a: &AlertLine) -> Option<String> {
+    match (&a.user_display, &a.process) {
+        (Some(u), Some(p)) => Some(format!("{u}, {p}")),
+        (u, p) => u.as_ref().or(p.as_ref()).cloned(),
+    }
+}
+
+/// A finding of the LLM guard, taken out of the sentence `on_guard` in
+/// `correlate.rs` writes — the dashboard does the same (`chain.ts`,
+/// `guardOf`). Such an alert has no file and no destination.
+#[derive(Debug, PartialEq)]
+struct Guard<'a> {
+    seen: &'a str,
+    what: &'a str,
+    rules: &'a str,
+    refused: Option<&'a str>,
+    model: Option<&'a str>,
+    route: Option<&'a str>,
+    profile: Option<&'a str>,
+}
+
+fn guard<'a>(a: &'a AlertLine) -> Option<Guard<'a>> {
+    let rest = a.via.as_deref()?.strip_prefix("LLM guard: ")?;
+    let (seen, rest) = rest.split_once(" × ")?;
+    let (what, rest) = rest.split_once(", rules ")?;
+    // The tail is optional piece by piece, so it comes off from the end.
+    let cut = |s: &'a str, sep: &str| match s.rsplit_once(sep) {
+        Some((head, tail)) => (head, Some(tail)),
+        None => (s, None),
+    };
+    let (rest, profile) = cut(rest, ", profile ");
+    let (rest, route) = cut(rest, ", route ");
+    let (rest, model) = cut(rest, ", model ");
+    let (rules, refused) = match rest
+        .strip_suffix(" refused")
+        .and_then(|r| r.rsplit_once(", "))
+    {
+        Some((rules, n)) => (rules, Some(n)),
+        None => (rest, None),
+    };
+    Some(Guard {
+        seen,
+        what,
+        rules,
+        refused,
+        model,
+        route,
+        profile,
+    })
+}
+
+/// The verdict as the dashboard writes it (`api.ts`, `verdictLabel`).
+fn verdict_label(v: &str) -> String {
+    match v {
+        "inbound" => "Arrived".into(),
+        _ => capitalized(&v.replace('_', " ")),
+    }
+}
+
+/// First letter large: verdicts and the guard's findings are written for
+/// the middle of a sentence.
+fn capitalized(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
 }
 
 /// One line of the mail. The same file, the same process, the same verdict
@@ -428,7 +497,8 @@ pub struct Group<'a> {
 }
 
 /// Fold alerts into lines. The key is what a human reads as *one* event:
-/// origin, originator, verdict and path. The order stays that of the first
+/// origin, originator, verdict and path — or, for the LLM guard, which has
+/// no path, what it found. The order stays that of the first
 /// alert per group.
 pub fn group(alerts: &[AlertLine]) -> Vec<Group<'_>> {
     let mut out: Vec<Group<'_>> = Vec::new();
@@ -437,24 +507,28 @@ pub fn group(alerts: &[AlertLine]) -> Vec<Group<'_>> {
     for a in alerts {
         let key = (
             a.origin_name.clone(),
-            who(a).to_string(),
+            who(a).unwrap_or_default(),
             a.verdict.clone(),
-            a.path.clone().unwrap_or_default(),
+            match guard(a) {
+                Some(_) => a.via.clone().unwrap_or_default(),
+                // Two access alerts are two episodes with a count and a
+                // reason each, not one file to many destinations.
+                None if a.kind == "access" => a.id.to_string(),
+                None => a.path.clone().unwrap_or_default(),
+            },
         );
-        let dest = Dest {
-            text: format!(
-                "{}{}",
-                a.remote.as_deref().unwrap_or("—"),
-                reputation_note(a)
-            ),
+        let dest = a.remote.as_deref().map(|r| Dest {
+            text: format!("{r}{}", reputation_note(a)),
             score: a.score,
             upload: urgent(a),
-        };
+        });
         match seen.get(&key) {
             Some(&i) => {
                 let g: &mut Group<'_> = &mut out[i];
-                if !g.dests.iter().any(|d| d.text == dest.text) {
-                    g.dests.push(dest);
+                if let Some(dest) = dest {
+                    if !g.dests.iter().any(|d| d.text == dest.text) {
+                        g.dests.push(dest);
+                    }
                 }
                 g.bytes = g.bytes.saturating_add(a.bytes);
                 g.count += 1;
@@ -464,7 +538,7 @@ pub fn group(alerts: &[AlertLine]) -> Vec<Group<'_>> {
                 seen.insert(key, out.len());
                 out.push(Group {
                     head: a,
-                    dests: vec![dest],
+                    dests: dest.into_iter().collect(),
                     bytes: a.bytes,
                     count: 1,
                     worst_score: a.score,
@@ -488,8 +562,8 @@ pub struct Dest {
 const MAX_DESTS: usize = 3;
 
 impl Group<'_> {
-    /// The destination column: a single destination stands there the way
-    /// it always did.
+    /// The destination line: a single destination stands there the way
+    /// it always did, none at all is empty.
     ///
     /// With several of them it is **not** the order of appearance that
     /// decides which three stay visible. On 2026-09-09 a line with ten
@@ -502,7 +576,7 @@ impl Group<'_> {
         let mut d: Vec<&Dest> = self.dests.iter().collect();
         d.sort_by_key(|x| (!x.upload, std::cmp::Reverse(x.score.unwrap_or(-1))));
         match d.len() {
-            0 => "—".to_string(),
+            0 => String::new(),
             1 => d[0].text.clone(),
             n => {
                 let head = d
@@ -519,7 +593,81 @@ impl Group<'_> {
             }
         }
     }
+
+    /// What happened, in one line.
+    fn headline(&self) -> String {
+        let a = self.head;
+        match guard(a) {
+            Some(g) => capitalized(g.what),
+            None => a
+                .path
+                .clone()
+                .or_else(|| who(a))
+                .unwrap_or_else(|| "Alert without details".into()),
+        }
+    }
+
+    /// The details below the headline. Only what the alert really carries:
+    /// a dash for a missing file and a missing destination says nothing,
+    /// and for an LLM guard alert that used to be the whole line.
+    fn facts(&self, tz: Tz) -> Vec<(&'static str, String)> {
+        let a = self.head;
+        let mut out = vec![("Origin", a.origin_name.clone())];
+        if let Some(g) = guard(a) {
+            out.push(("Found by", "LLM guard".into()));
+            out.push(("Rules", g.rules.into()));
+            out.push((
+                "Seen",
+                match g.refused {
+                    Some(n) => format!("{} ×, {n} refused by the guard", g.seen),
+                    None => format!("{} ×, reported only", g.seen),
+                },
+            ));
+            out.extend(g.model.map(|m| ("Model", m.to_string())));
+            out.extend(g.route.map(|r| ("Route", r.to_string())));
+            out.extend(g.profile.map(|p| ("Profile", p.to_string())));
+        } else if a.path.is_some() {
+            out.extend(who(a).map(|w| ("Who", w)));
+        }
+        // An amount only if one flowed. The connector blocks before the
+        // first byte goes — "0 B" in every upload says nothing.
+        let mut amount = Vec::new();
+        if a.file_count > 0 {
+            let s = if a.file_count == 1 { "" } else { "s" };
+            amount.push(format!("{} file{s}", a.file_count));
+        }
+        if self.bytes > 0 {
+            amount.push(human_bytes(self.bytes));
+        }
+        out.push(("Amount", amount.join(", ")));
+        let peer = if a.kind == "access" {
+            FROM
+        } else {
+            DESTINATION
+        };
+        out.push((peer, self.destination()));
+        out.push(("Reason", a.reason.clone().unwrap_or_default()));
+        if self.count > 1 {
+            out.push(("Alerts", format!("{} of the same kind", self.count)));
+        } else {
+            // Of a folded entry it would only be true for the first alert.
+            if guard(a).is_none() {
+                out.push(("How", a.via.clone().unwrap_or_default()));
+            }
+            let since = fmt_time(a.at, tz);
+            if a.last_at.is_some_and(|l| fmt_time(l, tz) != since) {
+                out.push(("Since", since));
+            }
+        }
+        out.retain(|(_, v)| !v.is_empty());
+        out
+    }
 }
+
+/// The address, coloured by its reputation: where it went, or for an
+/// access alert where the client sits.
+const DESTINATION: &str = "Destination";
+const FROM: &str = "From";
 
 /// Subject, text body and HTML body. Testable without a network and
 /// without a database. `bad_from` is the threshold from the settings
@@ -601,7 +749,10 @@ pub fn render(
     if !d.alerts.is_empty() {
         // Folding happens only here: the number in the subject stays that
         // of the alerts, what gets read are the lines.
-        let groups = group(&d.alerts);
+        let mut groups = group(&d.alerts);
+        // The upload first, as in the subject — with more than `MAX_LISTED`
+        // entries it must not be the one that is only counted.
+        groups.sort_by_key(|g| !g.dests.iter().any(|d| d.upload));
         let folded = if groups.len() < d.alerts.len() {
             format!(
                 " in {} line{}",
@@ -613,84 +764,64 @@ pub fn render(
         };
         text.push_str(&format!("\nALERTS ({}{folded})\n", d.alerts.len()));
         html.push_str(&format!(
-            "<h2 style=\"font-size:15px;margin:18px 0 6px\">Alerts ({})</h2>\
-             <table style=\"border-collapse:collapse;font-size:13px\"><tr style=\"text-align:left;color:#666\">\
-             <th style=\"padding:4px 10px 4px 0\">When</th><th style=\"padding:4px 10px 4px 0\">Verdict</th>\
-             <th style=\"padding:4px 10px 4px 0\">Origin</th><th style=\"padding:4px 10px 4px 0\">Who</th>\
-             <th style=\"padding:4px 10px 4px 0\">What</th><th style=\"padding:4px 10px 4px 0\">Destination</th></tr>",
+            "<h2 style=\"font-size:15px;margin:18px 0 6px\">Alerts ({}{folded})</h2>",
             d.alerts.len()
         ));
         for g in groups.iter().take(MAX_LISTED) {
             let a = g.head;
-            // An amount only if one flowed. The connector blocks before
-            // the first byte goes — "0 B" in every upload line is a column
-            // full of zeroes and says nothing.
-            let what = match g.bytes {
-                0 => format!(
-                    "{} — {} file(s)",
-                    a.path.as_deref().unwrap_or("—"),
-                    a.file_count
-                ),
-                b => format!(
-                    "{} — {} file(s), {}",
-                    a.path.as_deref().unwrap_or("—"),
-                    a.file_count,
-                    human_bytes(b)
-                ),
-            };
-            let dest = g.destination();
-            text.push_str(&format!(
-                "  {} · {} · {} · {}\n    {what} -> {dest}\n",
-                fmt_time(a.at, tz),
-                a.verdict,
-                a.origin_name,
-                who(a)
-            ));
-            if let Some(r) = a.reason.as_deref().filter(|r| !r.is_empty()) {
-                text.push_str(&format!("    reason: {r}\n"));
-            }
-            let deep = link(&format!("/alerts?alert={}", a.id));
-            if let Some(u) = &deep {
-                text.push_str(&format!("    {u}\n"));
-            }
+            // The latest report, like the dashboard.
+            let when = fmt_time(a.last_at.unwrap_or(a.at), tz);
+            let verdict = verdict_label(&a.verdict);
+            let headline = g.headline();
             // A bad reputation catches the eye without reading the number.
             let bad = g.worst_score.is_some_and(|s| s as i64 >= bad_from);
-            // The time column is the handle on the line: one click and the
-            // alert stands open on the screen — without having to find it
-            // again in a list of a thousand. Without a dashboard address it
-            // stays at the bare timestamp; a dead link would be worse.
+            // The same colours as the dashboard's badges.
+            let (ink, fill) = if ALARM_VERDICTS.contains(&a.verdict.as_str()) {
+                ("#9e2b1c", "#f6e0dc")
+            } else {
+                ("#7a5a12", "#f5ead2")
+            };
+            text.push_str(&format!("\n  {when} · {verdict}\n    {headline}\n"));
+            html.push_str(&format!(
+                "<div style=\"border:1px solid #dcd7cb;border-left:4px solid {ink};border-radius:4px;padding:12px 16px;margin:0 0 12px;max-width:640px\">\
+                 <div style=\"font-size:12px;color:#6f6c63\"><span style=\"background:{fill};color:{ink};font-weight:600;padding:2px 8px;border-radius:3px\">{}</span>&nbsp; {}</div>\
+                 <div style=\"font-size:15px;font-weight:600;margin:8px 0 6px;word-break:break-word\">{}</div>\
+                 <table style=\"border-collapse:collapse;font-size:13px\">",
+                esc(&verdict),
+                esc(&when),
+                esc(&headline),
+            ));
+            for (name, value) in g.facts(tz) {
+                text.push_str(&format!("    {name}: {value}\n"));
+                html.push_str(&format!(
+                    "<tr><td style=\"padding:2px 16px 2px 0;color:#6f6c63;vertical-align:top;white-space:nowrap\">{name}</td>\
+                     <td style=\"padding:2px 0;word-break:break-word{}\">{}</td></tr>",
+                    if bad && [DESTINATION, FROM].contains(&name) { ";color:#b00020" } else { "" },
+                    esc(&value),
+                ));
+            }
+            html.push_str("</table>");
+            // One click and the alert stands open on the screen — without
+            // having to find it again in a list of a thousand. Without a
+            // dashboard address there is no link; a dead one would be worse.
             //
-            // The link points at the head of the group. If the line is
+            // The link points at the head of the group. If the entry is
             // folded, its numbers are the sum over all destinations, while
-            // those of the destination at the end of the link are only its
-            // own share of that. That is the price of a link hitting **one**
-            // line: the folding goes over origin, originator, verdict and
+            // those of the alert at the end of the link are only its own
+            // share of that. That is the price of a link hitting **one**
+            // alert: the folding goes over origin, originator, verdict and
             // path, and of those the list can only filter the origin.
             // Whoever wants to see the whole group takes the origin filter
             // in the opened alert.
-            let when = match &deep {
-                Some(u) => format!(
-                    "<a href=\"{}\" style=\"color:#0b57d0\">{}</a>",
-                    esc(u),
-                    esc(&fmt_time(a.at, tz))
-                ),
-                None => esc(&fmt_time(a.at, tz)),
-            };
-            html.push_str(&format!(
-                "<tr style=\"border-top:1px solid #eee\"><td style=\"padding:6px 10px 6px 0;white-space:nowrap\">{}</td>\
-                 <td style=\"padding:6px 10px 6px 0\"><strong>{}</strong></td><td style=\"padding:6px 10px 6px 0\">{}</td>\
-                 <td style=\"padding:6px 10px 6px 0\">{}</td><td style=\"padding:6px 10px 6px 0\">{}</td>\
-                 <td style=\"padding:6px 10px 6px 0{}\">{}</td></tr>",
-                when,
-                esc(&a.verdict),
-                esc(&a.origin_name),
-                esc(who(a)),
-                esc(&what),
-                if bad { ";color:#b00020" } else { "" },
-                esc(&dest),
-            ));
+            if let Some(u) = link(&format!("/alerts?alert={}", a.id)) {
+                text.push_str(&format!("    {u}\n"));
+                html.push_str(&format!(
+                    "<p style=\"margin:10px 0 0;font-size:13px\"><a href=\"{}\" style=\"color:#9e4708;font-weight:600\">Open alert</a></p>",
+                    esc(&u)
+                ));
+            }
+            html.push_str("</div>");
         }
-        html.push_str("</table>");
         if groups.len() > MAX_LISTED {
             let more = groups.len() - MAX_LISTED;
             text.push_str(&format!("  … and {more} more\n"));
@@ -701,7 +832,7 @@ pub fn render(
     if let Some(u) = link("/alerts") {
         text.push_str(&format!("\n{u}\n"));
         html.push_str(&format!(
-            "<p style=\"margin-top:18px\"><a href=\"{0}\">{0}</a></p>",
+            "<p style=\"margin-top:18px;font-size:13px\"><a href=\"{}\" style=\"color:#9e4708\">All alerts in the dashboard</a></p>",
             esc(&u)
         ));
     }
@@ -1012,6 +1143,9 @@ mod tests {
             received_at: "2026-09-08T12:00:00Z".parse().unwrap(),
             score,
             country_code: score.map(|_| "RU".into()),
+            via: None,
+            kind: "endpoint".into(),
+            last_at: None,
         }
     }
 
@@ -1129,6 +1263,145 @@ mod tests {
             "{:?}",
             render(&plain, "", 50, now, Tz::UTC).1
         );
+    }
+
+    /// The LLM guard knows no file and no destination. Until 2026-12-16 its
+    /// mail read "— — 0 file(s)" and kept quiet about the finding.
+    #[test]
+    fn a_guard_alert_names_the_finding_instead_of_dashes() {
+        let guard_alert = |via: &str| AlertLine {
+            origin_name: "hermes-ai".into(),
+            reason: None,
+            user_display: None,
+            process: Some("dlprevent-guard".into()),
+            path: None,
+            file_count: 0,
+            bytes: 0,
+            remote: None,
+            via: Some(via.into()),
+            ..alert("denied", None)
+        };
+        let full = guard_alert("LLM guard: 3 × prompt injection in the result of tool web_extract, rules ignore_prior, pii_detection, 2 refused, model openai/gpt-5, route openrouter, profile strict");
+        let bare = guard_alert("LLM guard: 1 × the user's prompt, rules role_impersonation");
+        let g = guard(&full).unwrap();
+        assert_eq!((g.route, g.profile), (Some("openrouter"), Some("strict")));
+        let g = guard(&bare).unwrap();
+        assert_eq!(
+            (g.rules, g.refused, g.model, g.route, g.profile),
+            ("role_impersonation", None, None, None, None)
+        );
+
+        let now = "2026-09-08T12:05:00Z".parse().unwrap();
+        let d = Digest {
+            alerts: vec![full, bare],
+            ..Default::default()
+        };
+        let (_, text, html) = render(&d, "", 50, now, Tz::UTC);
+        for part in [&text, &html] {
+            for want in [
+                "Prompt injection in the result of tool web_extract",
+                "ignore_prior, pii_detection",
+                "3 ×, 2 refused by the guard",
+                "openai/gpt-5",
+                "openrouter",
+                "strict",
+                // A different finding is an entry of its own.
+                "The user's prompt",
+                "1 ×, reported only",
+            ] {
+                assert!(part.contains(want), "{want}: {part}");
+            }
+            for never in ["0 file", "Destination", "Amount", "Reason"] {
+                assert!(!part.contains(never), "{never}: {part}");
+            }
+        }
+    }
+
+    /// What each kind of alert really carries, as the agents and the file
+    /// server send it.
+    #[test]
+    fn every_kind_of_alert_says_what_it_knows() {
+        let now = "2026-09-08T12:05:00Z".parse().unwrap();
+        let show = |alerts: Vec<AlertLine>| {
+            let d = Digest {
+                alerts,
+                ..Default::default()
+            };
+            render(&d, "", 50, now, Tz::UTC).1
+        };
+
+        // Mass read on the file server: the address is the client's.
+        let access = AlertLine {
+            kind: "access".into(),
+            reason: Some("412 distinct files in 600 s, limit 200".into()),
+            remote: Some("10.0.0.17".into()),
+            last_at: Some("2026-09-08T12:04:00Z".parse().unwrap()),
+            ..alert("hard_limit", None)
+        };
+        let text = show(vec![access.clone()]);
+        for want in [
+            "2026-09-08 12:04 UTC · Hard limit",
+            "Who: dl-anna\n",
+            "Amount: 412 files, 1.2 GB",
+            "From: 10.0.0.17\n",
+            "Since: 2026-09-08 12:00 UTC",
+        ] {
+            assert!(text.contains(want), "{want}: {text}");
+        }
+        assert!(!text.contains("Destination"), "{text}");
+        // A second episode keeps its own numbers.
+        let next = AlertLine { id: 8, ..access };
+        assert_eq!(group(&[alert("hard_limit", None), next.clone()]).len(), 2);
+        assert_eq!(group(&[next.clone(), AlertLine { id: 9, ..next }]).len(), 2);
+
+        // An open refused in a guarded folder: nothing left, so no target.
+        let refused = AlertLine {
+            reason: Some("open refused: /GL is guarded".into()),
+            user_display: None,
+            process: Some("python3".into()),
+            path: Some("/GL/a.txt".into()),
+            file_count: 1,
+            bytes: 0,
+            remote: None,
+            via: Some("3 opens refused in the guarded folder /GL, last /GL/a.txt".into()),
+            ..alert("denied", None)
+        };
+        let text = show(vec![refused]);
+        assert!(text.contains("Reason: open refused"), "{text}");
+        assert!(text.contains("How: 3 opens refused"), "{text}");
+        assert!(!text.contains("Destination"), "{text}");
+
+        // A copy onto a stick, from an agent that knows user and process.
+        let usb = AlertLine {
+            process: Some("explorer.exe".into()),
+            remote: Some(r"volume E:\".into()),
+            ..alert("denied", None)
+        };
+        let text = show(vec![usb]);
+        assert!(text.contains("Who: dl-anna, explorer.exe"), "{text}");
+        assert!(text.contains("Destination: volume E:\\\n"), "{text}");
+    }
+
+    /// The upload is what the subject leads with: it must not be cut off.
+    #[test]
+    fn the_upload_is_listed_first() {
+        let now = "2026-09-08T12:05:00Z".parse().unwrap();
+        let mut alerts: Vec<AlertLine> = (0..MAX_LISTED + 3)
+            .map(|i| AlertLine {
+                path: Some(format!("/GL/{i}")),
+                ..alert("denied", None)
+            })
+            .collect();
+        alerts.push(AlertLine {
+            path: Some("/GL/up.txt".into()),
+            remote: Some("upload to https://gemini.google.com/app".into()),
+            ..alert("denied", None)
+        });
+        let d = Digest {
+            alerts,
+            ..Default::default()
+        };
+        assert!(render(&d, "", 50, now, Tz::UTC).1.contains("/GL/up.txt"));
     }
 
     /// Without a dashboard address there is no link in the mail — a dead
@@ -1345,7 +1618,7 @@ mod tests {
             Tz::UTC,
         );
         assert!(
-            text.contains(r"\\srv\GL\Zahlen.dat — 1 file(s) ->"),
+            text.contains("\\\\srv\\GL\\Zahlen.dat\n") && text.contains("Amount: 1 file\n"),
             "{text}"
         );
         assert!(!text.contains("0 B"), "{text}");
@@ -1362,7 +1635,7 @@ mod tests {
             now,
             Tz::UTC,
         );
-        assert!(text.contains("1 file(s), 4.0 KB"), "{text}");
+        assert!(text.contains("Amount: 1 file, 4.0 KB"), "{text}");
     }
 
     /// A single destination stands there the way it always did — no count

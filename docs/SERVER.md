@@ -839,7 +839,8 @@ Three things trigger an email, each its own switch:
 
 - **Alerts** — forbidden destination, hard limit, deviation from the
   baseline. The same three the overview counts, so the email says what the
-  red number says.
+  red number says. A harmless alert that turns into one of them later is
+  mailed then.
 - **An agent stops reporting** — no report for *An agent counts as down
   after* (default 10 minutes). This is the one nothing else tells you: a
   silent agent looks exactly like a quiet day. One email when a device falls
@@ -886,7 +887,7 @@ the value up at load, so reload after changing it.
 email — it does not know under which name you reach it. Leave it empty and
 the email carries no links.
 
-With it set, the time in every alert row is a link to **that** alert:
+With it set, "Open alert" under every alert leads to **that** alert:
 `/alerts?alert=<id>` opens the list showing only that one, unfolded, whatever
 its state — an alert someone acknowledged in the meantime is still what the
 link points at, so an email from yesterday does not land on "Nothing found".
