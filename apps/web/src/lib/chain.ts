@@ -34,18 +34,18 @@ interface Detail {
 }
 
 /** The sentence of an LLM guard finding (`correlate.rs`, `on_guard`). */
-const GUARD = /^LLM guard: (\d+) × (.+?), rules (.*?)(?:, (\d+) refused)?(?:, model (.+?))?(?:, route (.+))?$/;
+const GUARD = /^LLM guard: (\d+) × (.+?), rules (.*?)(?:, (\d+) refused)?(?:, model (.+?))?(?:, route (.+?))?(?:, profile (.+))?$/;
 
 /** What the LLM guard found. It has no files, no destination and no process
  *  chain; all it knows is in `via`. Only metadata: the guard never passes on
  *  the text it judged. */
-export interface GuardFinding { what: string; count: number; refused: number; rules: string; model?: string; route?: string }
+export interface GuardFinding { what: string; count: number; refused: number; rules: string; model?: string; route?: string; profile?: string }
 
 export function viaOf(a: Alert): string { return ((a.detail ?? {}) as Detail).via ?? ''; }
 
 export function guardOf(a: Alert): GuardFinding | null {
   const m = a.kind === 'endpoint' ? GUARD.exec(viaOf(a)) : null;
-  return m && { what: m[2].replace(/^./, (c) => c.toUpperCase()), count: Number(m[1]), refused: Number(m[4] ?? 0), rules: m[3], model: m[5], route: m[6] };
+  return m && { what: m[2].replace(/^./, (c) => c.toUpperCase()), count: Number(m[1]), refused: Number(m[4] ?? 0), rules: m[3], model: m[5], route: m[6], profile: m[7] };
 }
 
 /** The chain of an alert, as nodes from source to destination.

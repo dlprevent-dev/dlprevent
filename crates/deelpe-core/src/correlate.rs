@@ -1722,6 +1722,9 @@ impl Correlator {
         if let Some(u) = &g.upstream {
             via.push_str(&format!(", route {u}"));
         }
+        if let Some(p) = &g.profile {
+            via.push_str(&format!(", profile {p}"));
+        }
         let (id, first_at, blocked) = (a.id, a.first_at, a.blocked > 0);
         let alert = Alert {
             id,
@@ -4569,6 +4572,7 @@ mod tests {
             verdict: "block".into(),
             blocked,
             upstream: None,
+            profile: None,
             model: Some("m".into()),
             origin: Some("web_extract".into()),
             rules: rules.iter().map(|r| r.to_string()).collect(),
@@ -4633,6 +4637,7 @@ mod tests {
             verdict: "block".into(),
             blocked: true,
             upstream: Some("openrouter".into()),
+            profile: Some("home".into()),
             model: Some("m".into()),
             origin: None,
             rules: vec!["agent_exfil_service".into()],
@@ -4641,7 +4646,7 @@ mod tests {
         let r = c.ingest(&routed).unwrap();
         assert_eq!(
             r.via.as_deref(),
-            Some("LLM guard: 1 × the model's answer or tool call, rules agent_exfil_service, 1 refused, model m, route openrouter")
+            Some("LLM guard: 1 × the model's answer or tool call, rules agent_exfil_service, 1 refused, model m, route openrouter, profile home")
         );
     }
 
@@ -4657,6 +4662,7 @@ mod tests {
                     verdict: "block".into(),
                     blocked: true,
                     upstream: Some(route.into()),
+                    profile: None,
                     model: Some("m".into()),
                     origin: tool.map(Into::into),
                     rules: vec![rule.into()],
