@@ -2,6 +2,7 @@
   import { api, fmtBytes, fmtTime, verdictClass, verdictLabel } from '../lib/api';
   import { resource } from '../lib/resource.svelte';
   import type { Overview, Counts } from '../lib/types';
+  import { guardOf } from '../lib/chain';
   import { go, originOf, showAlertsFor } from '../lib/router.svelte';
   import Icon from '../lib/Icon.svelte';
   import PageHead from '../lib/PageHead.svelte';
@@ -58,18 +59,26 @@
       {:else}
       <div class="tablewrap">
         <table>
-          <thead><tr><th><span class="th">Time</span></th><th><span class="th">Source</span></th><th><span class="th">Who / what</span></th><th><span class="th">Folder</span></th><th class="num"><span class="th">Files</span></th><th class="num"><span class="th">Volume</span></th><th><span class="th">Verdict</span></th></tr></thead>
+          <thead><tr><th><span class="th">Time</span></th><th><span class="th">Source</span></th><th><span class="th">Who / what</span></th><th><span class="th">Folder / finding</span></th><th class="num"><span class="th">Files</span></th><th class="num"><span class="th">Volume</span></th><th><span class="th">Verdict</span></th></tr></thead>
           <tbody>
             {#each o.recent as a}
-              <tr class="click" onclick={() => go('/alerts')}>
+              {@const g = guardOf(a)}
+              <tr class="click" onclick={() => go(`/alerts?alert=${a.id}`)}>
                 <td class="nowrap">{fmtTime(a.last_at ?? a.at)}</td>
                 <td>
                   <button class="linkish" onclick={(e) => { e.stopPropagation(); showAlertsFor(originOf(a)); }} title="Show only alerts from {a.origin_name}">{a.origin_name}</button>
                 </td>
                 <td><div class="ellipsis">{a.user_display ?? a.process ?? '–'}</div></td>
-                <td><div class="ellipsis">{a.path ?? a.remote ?? '–'}</div></td>
-                <td class="num">{a.file_count}</td>
-                <td class="num">{fmtBytes(a.bytes)}</td>
+                <td>
+                  {#if g}
+                    <!-- Wraps, so that the verdict stays in view. -->
+                    <div>{g.what}</div>
+                    <div class="cell-2" style="white-space:normal">{g.refused ? 'refused by guard' : 'reported only'} · {g.rules || '–'}</div>
+                  {:else}<div class="ellipsis">{a.path ?? a.remote ?? '–'}</div>{/if}
+                </td>
+                <!-- The guard judges text: it has no files and no volume. -->
+                <td class="num">{g ? '–' : a.file_count}</td>
+                <td class="num">{g ? '–' : fmtBytes(a.bytes)}</td>
                 <td><span class="badge {verdictClass(a.verdict)}">{verdictLabel(a.verdict)}</span></td>
               </tr>
             {/each}

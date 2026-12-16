@@ -2,10 +2,11 @@ import type { Alert } from './types';
 
 export const route = $state({ path: location.pathname });
 
+/** `path` may carry a query (`/alerts?alert=42`); the route is only the path. */
 export function go(path: string) {
   if (path === route.path) return;
   history.pushState({}, '', path);
-  route.path = path;
+  route.path = location.pathname;
 }
 
 window.addEventListener('popstate', () => { route.path = location.pathname; });
