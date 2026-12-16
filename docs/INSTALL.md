@@ -308,7 +308,7 @@ sudo apt install ./deelpe-server_<new>.deb && sudo systemctl restart deelpe-serv
 **Prebuilt Docker image.** Use the Compose file that supports
 `DEELPE_SERVER_IMAGE`. Set it in `.env` to
 `ghcr.io/dlprevent-dev/dlprevent:latest` or pin a published tag such as
-`ghcr.io/dlprevent-dev/dlprevent:v0.3.0`. Change a pinned tag for each
+`ghcr.io/dlprevent-dev/dlprevent:v0.3.2`. Change a pinned tag for each
 upgrade. Private packages require a registry login with read access.
 
 ```bash
