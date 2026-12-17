@@ -7,11 +7,36 @@ use deelpe_core::central::GuardStatus;
 use sha2::{Digest, Sha256};
 use sqlx::types::Json as Jsonb;
 use sqlx::PgPool;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Built into the guard (`guard/profiles.ts` there). A name of these cannot
 /// be taken, and every profile may extend them.
 const BUILT_IN: [&str; 3] = ["research", "assistant", "operator"];
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TextRule {
+    name: String,
+    text: String,
+    direction: String,
+    #[serde(default)]
+    action: RuleAction,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RuleAction {
+    #[default]
+    Flag,
+    Block,
+}
+
+fn valid_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 64
+        && s.bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+}
 
 /// The part of a profile file the dashboard offers. Nothing else gets
 /// through: where the guard sends text and with which key is set on its host.
@@ -39,6 +64,8 @@ pub(crate) struct Profile {
     upload_hosts: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     report_only_rules: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    text_rules: Vec<TextRule>,
 }
 
 type Profiles = BTreeMap<String, Profile>;
@@ -47,12 +74,7 @@ impl Profile {
     /// The guard checks again and would refuse the whole file; here the
     /// person who typed it still sees why.
     fn check(&mut self, name: &str, all: &Profiles) -> Result<(), ApiError> {
-        if name.is_empty()
-            || name.len() > 64
-            || !name
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
+        if !valid_name(name) {
             return Err(bad("name: up to 64 letters, digits, - and _"));
         }
         if BUILT_IN.contains(&name) {
@@ -82,6 +104,29 @@ impl Profile {
             }
             *list = clean;
         }
+        for rule in &self.text_rules {
+            if !valid_name(&rule.name) {
+                return Err(bad("text rule name: up to 64 letters, digits, - and _"));
+            }
+            if rule.text.trim().is_empty()
+                || rule.text.chars().count() > 200
+                || rule.text.bytes().any(|b| b.is_ascii_control())
+            {
+                return Err(bad("text rules take one line of 1 to 200 characters"));
+            }
+            if !matches!(rule.direction.as_str(), "input" | "output" | "both") {
+                return Err(bad("choose input, output or both for each text rule"));
+            }
+            if rule.action == RuleAction::Block
+                && !all.get(name).is_some_and(|old| {
+                    old.text_rules.iter().any(|r| {
+                        r.name == rule.name && r.text == rule.text && r.direction == rule.direction
+                    })
+                })
+            {
+                return Err(bad("save new or changed text rules in Report first"));
+            }
+        }
         let mut from = self.extends.as_deref();
         // Bounded: what is stored has no circle, but nobody should hang on it.
         for _ in 0..=all.len() {
@@ -101,6 +146,81 @@ impl Profile {
     }
 }
 
+/// A parent edit may also make a child's names ambiguous. Check the
+/// resulting tree before any guard receives it.
+fn check_inheritance(all: &Profiles) -> Result<(), ApiError> {
+    for (name, profile) in all {
+        let mut seen = BTreeSet::new();
+        let mut p = Some(profile);
+        for _ in 0..all.len() {
+            let Some(current) = p else { break };
+            for r in &current.text_rules {
+                if !seen.insert(&r.name) {
+                    return Err(bad(format!(
+                        "duplicate text rule {} in {name} including inherited rules",
+                        r.name
+                    )));
+                }
+            }
+            if seen.len() > 32 {
+                return Err(bad(format!(
+                    "{name} takes up to 32 text rules including inherited ones"
+                )));
+            }
+            p = current.extends.as_ref().and_then(|n| all.get(n));
+        }
+        if p.is_some() {
+            return Err(bad(format!("circular inheritance in {name}")));
+        }
+    }
+    Ok(())
+}
+
+/// The alert uses the same admin and approval path as the editor, but
+/// changes just one rule against the current profile, even after approval.
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum Change {
+    Report { report_only_rule: String },
+    Replace(Profile),
+}
+
+fn report_only(name: &str, rule: &str, all: &Profiles) -> Result<Profile, ApiError> {
+    let mut profile = all.get(name).ok_or_else(not_found)?.clone();
+    if let Some(id) = rule.strip_prefix("text:") {
+        if let Some(r) = profile.text_rules.iter_mut().find(|r| r.name == id) {
+            r.action = RuleAction::Flag;
+            return Ok(profile);
+        }
+        // An inherited rule can be relaxed here without changing the parent.
+        let mut parent = profile.extends.as_ref().and_then(|n| all.get(n));
+        for _ in 0..all.len() {
+            let p = parent.ok_or_else(|| bad("this text rule no longer exists"))?;
+            if p.text_rules.iter().any(|r| r.name == id) {
+                profile.report_only_rules.push(rule.to_owned());
+                return Ok(profile);
+            }
+            parent = p.extends.as_ref().and_then(|n| all.get(n));
+        }
+        return Err(bad("this text rule no longer exists"));
+    }
+    if !valid_name(rule)
+        || matches!(
+            rule,
+            "route_token_wrong"
+                | "model_not_allowed"
+                | "rate_limited"
+                | "guard_scan_failed"
+                | "tool_definition_changed"
+                | "unscanned_content"
+        )
+    {
+        return Err(bad("this finding cannot be changed to report only"));
+    }
+    profile.report_only_rules.push(rule.to_owned());
+    Ok(profile)
+}
+
 /// Which profile the routes of one guard get.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -117,7 +237,9 @@ impl Assigned {
     }
 }
 
-async fn all(pool: &PgPool) -> anyhow::Result<Profiles> {
+async fn all<'a>(
+    pool: impl sqlx::Executor<'a, Database = sqlx::Postgres>,
+) -> anyhow::Result<Profiles> {
     let rows: Vec<(String, Jsonb<Profile>)> =
         sqlx::query_as("SELECT name, body FROM guard_profiles")
             .fetch_all(pool)
@@ -222,9 +344,24 @@ pub(super) async fn guard(State(st): State<Shared>, _u: Admin) -> R<serde_json::
 
 /// Create or change. `POST` creates and refuses a name that is taken, `PUT`
 /// changes one that is there: nobody overwrites a profile by its name alone.
-async fn save(st: Shared, user: User, name: String, mut p: Profile, new: bool) -> R<Profile> {
+async fn save(st: Shared, user: User, name: String, change: Change, new: bool) -> R<Profile> {
     let name = name.trim();
-    p.check(name, &all(&st.pool).await?)?;
+    let mut tx = st.pool.begin().await?;
+    // Serialize edits across parents and children, not agent reads.
+    sqlx::query("LOCK TABLE guard_profiles IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    let mut profiles = all(&mut *tx).await?;
+    if new && profiles.contains_key(name) {
+        return Err(bad(format!("there is already a profile {name}")));
+    }
+    let mut p = match change {
+        Change::Replace(p) => p,
+        Change::Report { report_only_rule } => report_only(name, &report_only_rule, &profiles)?,
+    };
+    p.check(name, &profiles)?;
+    profiles.insert(name.into(), p.clone());
+    check_inheritance(&profiles)?;
     let sql = if new {
         "INSERT INTO guard_profiles (name, body) VALUES ($1, $2) ON CONFLICT DO NOTHING"
     } else {
@@ -233,7 +370,7 @@ async fn save(st: Shared, user: User, name: String, mut p: Profile, new: bool) -
     let n = sqlx::query(sql)
         .bind(name)
         .bind(Jsonb(&p))
-        .execute(&st.pool)
+        .execute(&mut *tx)
         .await?
         .rows_affected();
     if n == 0 {
@@ -243,6 +380,17 @@ async fn save(st: Shared, user: User, name: String, mut p: Profile, new: bool) -
             not_found()
         });
     }
+    tx.commit().await?;
+    // The audit trail identifies rules and decisions without copying the
+    // search text out of the admin-only profile.
+    let mut audit = json!(p);
+    if let Some(rules) = audit.get_mut("text_rules").and_then(|v| v.as_array_mut()) {
+        for r in rules {
+            if let Some(fields) = r.as_object_mut() {
+                fields.remove("text");
+            }
+        }
+    }
     db::audit(
         &st.pool,
         (&user).into(),
@@ -251,7 +399,7 @@ async fn save(st: Shared, user: User, name: String, mut p: Profile, new: bool) -
         } else {
             "guard_profile_update"
         },
-        json!({ "name": name, "profile": p }),
+        json!({ "name": name, "profile": audit }),
     )
     .await;
     Ok(Json(p))
@@ -263,16 +411,16 @@ pub(super) async fn create_profile(
     Path(name): Path<String>,
     Json(p): Json<Profile>,
 ) -> R<Profile> {
-    save(st, user, name, p, true).await
+    save(st, user, name, Change::Replace(p), true).await
 }
 
 pub(super) async fn update_profile(
     State(st): State<Shared>,
     Admin(user): Admin,
     Path(name): Path<String>,
-    Json(p): Json<Profile>,
+    Json(change): Json<Change>,
 ) -> R<Profile> {
-    save(st, user, name, p, false).await
+    save(st, user, name, change, false).await
 }
 
 pub(super) async fn delete_profile(

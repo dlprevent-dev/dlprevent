@@ -216,6 +216,30 @@ every change is in the audit log. Whoever administers the dashboard can switch
 a guard from blocking to reporting — leave `GUARD_MANAGED` out where that must
 not be.
 
+### Text rules and exceptions
+
+Update the guard before sending a profile with text rules. This needs a
+dashboard from 0.3.3 or newer. The Linux agent from 0.3.2 can carry the rules.
+
+1. Under *Guard*, edit a profile, click *Add text rule* and give the rule a
+   name such as `project`. Enter a literal phrase such as `Project Blue`.
+   Use a harmless test phrase. The profile stores it in plain text.
+2. Choose input (including tool results), output (including tool calls) or
+   both. Matching ignores case. Punctuation is literal. You can have 32
+   rules including inherited ones, with up to 200 characters per phrase.
+3. Save and wait for *In force*. New, copied and edited rules start in
+   *Report*. Check the alert for `text:project` before reopening the profile
+   and changing the rule to *Block*. The profile must also run in *Block*.
+4. For a false positive open the alert and choose *Only report for this
+   profile* beside the relevant rule. Confirm the rule and profile. This
+   affects every route using the profile and its descendants. An exception
+   in a child leaves its parent unchanged. Other rules still apply.
+
+The button appears for administrators when an online guard runs the
+matching dashboard profile. Built-in and host-only profiles must first
+be set up as dashboard profiles under *Guard*. Authentication failures,
+limits and scan failures cannot be relaxed here.
+
 ## Every provider through the guard
 
 Hermes rarely uses one provider. Subagents (`delegation:`) and helper tasks
