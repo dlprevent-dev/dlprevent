@@ -219,7 +219,7 @@ not be.
 ### Text rules and exceptions
 
 Update the guard before sending a profile with text rules. This needs a
-dashboard newer than 0.3.2. The Linux agent from 0.3.2 can carry the rules.
+dashboard from 0.3.3 or newer. The Linux agent from 0.3.2 can carry the rules.
 
 1. Under *Guard*, edit a profile, click *Add text rule* and give the rule a
    name such as `project`. Enter a literal phrase such as `Project Blue`.
