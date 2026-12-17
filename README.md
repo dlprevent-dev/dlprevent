@@ -92,7 +92,8 @@ Two parts, usable separately:
 Open **Monitoring → Quarantine** to review copies held on Windows workstations
 and Linux devices. Each entry links to the related alert when available.
 You can restore a file to its original path or permanently delete the retained
-copy. Offline devices receive queued requests when they reconnect.
+copy, one at a time or several ticked together. Offline devices receive queued
+requests when they reconnect.
 
 ![Quarantine with sample Windows and Linux files, a queued restore, retained copies and available actions](docs/images/quarantine.png)
 
@@ -223,6 +224,9 @@ can judge, and it stays the operator's responsibility.
   and [Linux](docs/INSTALL.md#linux-copy-actions). New dashboard rules start
   on **Report only**. Existing enforced Windows rules retain **Delete**.
   Windows quarantine requires a local NTFS volume.
+  On Linux a rule can include [home directories](docs/INSTALL.md#home-directories)
+  on ext4 and XFS (off by default, agent 0.3.5 or newer). Homes on NFS, SMB
+  or Btrfs are only reported.
   Under **Monitoring → Quarantine**, administrators can restore a copy to
   its original path or permanently delete the retained copy. Files stay on
   the agent. Offline requests wait for the agent to reconnect.
