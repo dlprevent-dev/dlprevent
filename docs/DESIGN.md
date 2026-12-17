@@ -854,8 +854,9 @@ its NAS devices after the update.
      (`GL`) is resolved by the server through its share table; a workstation
      cannot do that. For the shares of an enrolled Windows file server the
      central server sends the finished path. A name that matches none of them
-     is left out before sending; the agent's own sensor for skipped rules
-     never sees it, so nothing warns about such a rule yet.
+     is left out before sending, so no agent can report it; the rule list
+     marks it instead (`agent::misses_endpoints`), otherwise a green rule that
+     protects nothing would stand there.
    - **Program identity from the Authenticode signature**: the publisher from
      the certificate as the "team", `OriginalFilename` from the version
      resource as the "signing ID". With that the same ignore rules would fit

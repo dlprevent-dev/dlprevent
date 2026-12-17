@@ -133,7 +133,20 @@ impl RuleBody {
 }
 
 pub(super) async fn rules(State(st): State<Shared>, _u: Admin) -> R<Vec<RuleRow>> {
-    Ok(Json(db::all_rules(&st.pool).await?))
+    let mut rules = db::all_rules(&st.pool).await?;
+    // Without an endpoint there is nobody the rule could miss.
+    let endpoints: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM agents WHERE kind <> 'windows_server' AND revoked_at IS NULL)",
+    )
+    .fetch_one(&st.pool)
+    .await?;
+    if endpoints {
+        let servers = db::file_servers(&st.pool).await?;
+        for r in &mut rules {
+            r.misses_endpoints = crate::agent::misses_endpoints(r, &servers);
+        }
+    }
+    Ok(Json(rules))
 }
 
 pub(super) async fn create_rule(

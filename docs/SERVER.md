@@ -394,8 +394,9 @@ server sends the finished paths, under the server's short name, long name and
 address. For any other share the rule needs the path `\\srv01\GL`, not a
 mapped letter such as `G:\GL`: the sensor reports the share behind the letter.
 A name that matches none of these shares is not sent to the workstation: the
-rule protects nothing there, and nothing warns about it. When in doubt, enter
-the full path.
+rule protects nothing there, and **Rules** marks it *Not on workstations*.
+Enter the full path then, or limit the rule to the device or NAS it is
+meant for.
 
 **What the workstation does not see: share to share.** If somebody copies a
 file from `\\srv01\GL` to another share, both paths run through the SMB

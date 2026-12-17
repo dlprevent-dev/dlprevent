@@ -17,6 +17,8 @@ export interface Rule {
   linux_copy: { action: 'report' | 'quarantine' | 'delete'; exempt_processes: string[] };
   hard_max_files: number; window_secs: number; ad_lock: boolean; enabled: boolean;
   created_at: string; updated_at: string;
+  /** No workstation, Mac or Linux device gets this rule: no file server shares a folder of that name. */
+  misses_endpoints?: boolean;
 }
 export interface ShareInfo {
   name: string;
