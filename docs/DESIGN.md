@@ -1,6 +1,6 @@
 # de-el-pe – Design
 
-Lean data-loss detection tool for macOS and Linux. Detects when data leaves the
+Lean data-loss detection tool for macOS, Linux and Windows. Detects when data leaves the
 device out of folders the user picked, and warns.
 
 Status: 2026-09-05. Result of the planning session.
@@ -17,11 +17,16 @@ Status: 2026-09-05. Result of the planning session.
 **v2:**
 - Blocking at the network connection with an allow/deny dialog
   (macOS: Network Extension, needs an Apple Developer account; Linux: nfqueue/eBPF).
+  Built without the dialog, as the network cage of a strict folder, on Linux
+  with nftables; see
+  [What "blocking" means](#what-blocking-means-three-layers-per-folder-rule).
 
-**Not in scope:** content classification, encryption, update check.
+**Not in scope:** content classification, encryption.
 (Until 2026-09-06 this also listed "blocking at file access", "cloud" and
 "telemetry"; lifted by the decision on the central server, see
-[Central server and server agents](#central-server-and-server-agents-decision-of-2026-09-06).)
+[Central server and server agents](#central-server-and-server-agents-decision-of-2026-09-06).
+"Update check" stood here as well; by now the central server can look for new
+releases and hand signed programs to the Windows and Linux agents.)
 
 ## Architecture
 
@@ -61,8 +66,15 @@ of its own, never in the daemon.
 
 | Platform | File access | Network |
 |-----------|---------------|----------|
-| macOS     | `eslogger open exec copyfile clone rename exit mount unmount` as a child process, JSON stream | `nettop` batch mode, polling, gives destination + bytes |
-| Linux     | fanotify (kernel ≥ 5.1) | `/proc/net/{tcp,udp}` + socket inodes from `/proc/<pid>/fd` |
+| macOS     | `eslogger open exec copyfile clone rename link exit mount unmount` as a child process, JSON stream | `nettop` batch mode, polling, gives destination + bytes |
+| Linux     | fanotify (kernel ≥ 5.1) | `ss -tinp`, polling, `bytes_sent` per socket (TCP only) |
+| Windows (workstation) | ETW `Microsoft-Windows-Kernel-File` | ETW `Microsoft-Windows-Kernel-Network` |
+
+On Linux there are further sensors beside these two: renames (`FAN_RENAME`),
+the open guard, which refuses an open before the first byte
+(`FAN_OPEN_PERM`), the tool calls of a Hermes agent and the findings of the
+LLM guard; see [HERMES.md](HERMES.md). The Windows file server agent reads the
+security log instead, see "Z2 as built".
 
 Sensors deliver normalised events (`deelpe_core::event`); the engine knows no
 platform.
@@ -177,7 +189,10 @@ under the gear).
 
 - macOS: team ID + signing ID from the ES event. Unsigned = a category of its
   own, is always reported.
-- Linux: path + SHA-256 of the binary. A changed hash → asked about once.
+- Linux: path + SHA-256 of the binary. A changed hash → a new identity, its
+  pairs are `new` again until somebody remembers them.
+- Windows: publisher + `OriginalFilename` from the Authenticode signature;
+  without a valid one like unsigned (see "Order of work", 4b).
 
 ## Learning (model 3, implemented 2026-09-05 in `deelpe-core/src/learn.rs`)
 
@@ -218,7 +233,9 @@ pairs, and everything else in the service is JSON too.
 - **No database.** Everything the service keeps is a file under
   `/var/lib/deelpe`, mode 0600, owned by root: `alerts.jsonl` (the alerts),
   `state.json` (the correlator's memory), `learned.json` (the learning
-  phase), `changes.log` (every change to the lists) and `agent.log`. The
+  phase), `changes.log` (every change to the lists), `agent.log`,
+  `central-state.json` (only with a central server) and, on Linux, the folder
+  `quarantine/` with the copies taken away. The
   planning of 2026-09-05 had SQLite here for M2; M2 shipped without it,
   because a few hundred learned pairs and an append-only alert log do not
   need one, and one storage format across the whole service is worth more
@@ -290,9 +307,9 @@ pairs, and everything else in the service is JSON too.
   app appended a column `abuse_score`; the IP reputation now sits in the
   central server (below).
 - File names are stored, contents never.
-- No outbound network access from the root service, and since 2026-09-08 none
-  from the menu bar app either, apart from reverse DNS through the system
-  resolver.
+- No outbound network access from the root service except to the central
+  server it is enrolled with, and since 2026-09-08 none from the menu bar app
+  either, apart from reverse DNS through the system resolver.
 
 ## IP reputation (AbuseIPDB, optional)
 
@@ -330,8 +347,9 @@ Windows agent again.
   and a link to the report; "Check again" costs exactly one query and is
   reserved for administrators.
 - No more popup: from 75 % the Mac client showed a modal NSAlert. In the
-  central server the counterpart would be a notification — there is none there
-  (yet), and a red cell in the list will do for now.
+  central server the counterpart is a red cell in the list and, when switched
+  on in the settings, an e-mail from a score of its own on (default 50,
+  `notify_abuse_min_score`).
 
 ## Menu bar app (macOS)
 
@@ -362,7 +380,9 @@ Windows agent again.
 The result of the planning session of 2026-09-06. The goal: a central
 dashboard for customer environments with Windows file servers, NAS appliances
 and Mac and Windows workstations, which watches business-critical folders
-(for example "GL") and stops data leaving them. None of it is built yet.
+(for example "GL") and stops data leaving them. Built are Z1, Z2 and the
+Windows workstation (4b) from the "Order of work" below. Not built is Z3:
+lockdown, the block on mass access, the emergency stop and the AD lock.
 
 ### The environment this is built for
 
@@ -405,7 +425,8 @@ the server. Hence:
    endpoint. The Mac agent already detects a copy out of `/Volumes/<Share>`
    and an upload after a read, and reports to the central server; blocking
    before the first byte needs the Apple Developer account (Mac) or a
-   minifilter (Windows client).
+   minifilter (Windows client; for the network alone WFP is enough, see the
+   network cage below).
 
    What is built of that is the **strict folder** (rule fields `strict`,
    `allow_destinations`, `enforce`, allow list in
@@ -413,15 +434,21 @@ the server. Hence:
    every destination is forbidden except the allowed ones. The verdict is
    called `denied`, applies from the very first byte and deliberately goes
    past the learning phase — "block all" must not turn into "mostly" after
-   seven days. The allow list knows only IPs and networks with an optional
-   port: the service has no outbound network access and cannot resolve a name.
+   seven days. The allow list knows IPs and networks with an optional port,
+   and host names. A name counts only at the browser connector, which sees the
+   target URL; on the network path it is passed over, because the service
+   cannot resolve a name.
 
    `enforce` switches the rule from reporting to acting — without stopping the
    sender. On a Windows workstation three levers do that: the browser
-   connector (refuses the upload before the first byte and knows the target
-   URL), the network cage (a WFP filter at the ALE layer: takes the network
-   away from the touched process without ending it), and locking and deleting
-   the copy. macOS and Linux have the cage as well since 2026-09-15
+   connector (Firefox, and Chrome and Edge once they carry an enrollment
+   token; refuses the upload before the first byte and
+   knows the target URL), the network cage (a WFP filter at the ALE layer:
+   takes the network away from the touched process without ending it), and the
+   copy action: report, quarantine or delete, where deleting locks the copy
+   first. Linux
+   has the copy action as well (`crates/deelpe/src/linux_copy.rs`), the Mac
+   only reports a copy. macOS and Linux have the cage as well since 2026-09-15
    (`crates/deelpe/src/cage.rs`): on Linux a cgroup per caged process and an
    nftables table matching `socket cgroupv2`, on the Mac a Network Extension
    content filter in the app that gets the cage table from the service via a
@@ -439,10 +466,10 @@ everyone, close the sessions, lift it with one click.
 
 **The threshold for mass access:** a fixed upper limit as an emergency brake
 from day one (generous, about 100 files a minute) plus a learned baseline per
-user and rule (learning phase, review, the fourfold deviation from
-`deelpe-core/src/learn.rs`), with the sum running per (user, rule) as in the
+user and rule (a learning phase that ends by itself, the fourfold deviation
+as in `deelpe-core/src/learn.rs`), with the sum running per (user, rule) as in the
 correlator's "trickle and flood", not per minute only. A new user with no
-baseline: the emergency brake only, plus an alert "no profile". The Windows
+baseline: the emergency brake only (verdict `no_profile`, no alert). The Windows
 agent sets up the SACL ("audit success: read" on the folder) and the "audit
 file system" policy itself when the rule is created.
 
@@ -457,7 +484,8 @@ file system" policy itself when the rule is created.
   login. Local users, Argon2, session cookies, the roles admin and read-only;
   lifting a block, the emergency stop and switching on the AD lock are for
   admins only. No default password: the initial password is generated on first
-  start and written to the log. OIDC (AD/Entra) later.
+  start and written to the log. Single sign-on over OIDC (Entra and others,
+  `api/sso.rs`) is built, and so are codes and passkeys as a second factor.
 - **Transport:** the agent connects outward over HTTPS, the central server
   never to the agent. Counts and alerts by POST, the configuration (rules,
   thresholds, lifted blocks) collected every 30 s. Enrollment with an
@@ -500,13 +528,14 @@ report → update). Instructions: `docs/SERVER.md`.
   hourly.
 - PKI (`pki.rs`): the CA 10 years, the server certificate 825 days for
   `DEELPE_SERVER_NAMES` (reissued when names are missing), agent certificates
-  730 days, CN = the agent ID regardless of the CSR. Renewal comes with Z2.
+  730 days, CN = the agent ID regardless of the CSR. The agent renews its own
+  30 days before it runs out (`/agent/renew`).
 - Enrollment against a man in the middle: the enrollment command from the
   dashboard carries the SHA-256 of the CA; the agent fetches `/agent/ca`
   unchecked, compares the fingerprint, and only then speaks with the CA as its
   only root (reqwest 0.13 without the roots feature has no others). Tokens
-  only as SHA-256 in the database, burned atomically (`UPDATE … WHERE used_at
-  IS NULL`).
+  only as SHA-256 in the database, used up atomically (`UPDATE … WHERE
+  max_uses IS NULL OR uses < max_uses`).
 - Sign-in: Argon2id, a sliding 12 h session, cookie HttpOnly/Strict/
   Secure, 10 failures per address block for a minute, the same running time
   for an unknown name. A password of at least 12 characters. Every change in
@@ -530,7 +559,7 @@ report → update). Instructions: `docs/SERVER.md`.
   folders and a signature per alert sent (only changes go out). Central rules
   with an absolute path become protected folders, ones no longer distributed
   drop out again, locally created ones stay. Errors do not stop the service
-  (backoff up to 5 min). CLI: `deelpe central enroll|status|remove`. Without
+  (backoff up to 60 s, never longer than the report interval). CLI: `deelpe central enroll|status|remove`. Without
   `central.json` the service stays offline as before.
 - The menu bar app (2026-09-06, second round): a "Central server" section
   under the gear. The enrollment command from the dashboard can be pasted in
@@ -549,7 +578,8 @@ report → update). Instructions: `docs/SERVER.md`.
 - The interface `apps/web`: Svelte 5, Vite 8, TypeScript, no UI framework,
   built into `crates/deelpe-server/ui-dist` (rust-embed; read from disk in a
   debug build, `build.rs` puts a placeholder there). Pages: Overview, Alerts,
-  Rules, Agents (with tokens), Sources, Users, Settings, Audit log. Lockdown
+  Quarantine, Rules, Guard, Agents (with tokens), Sources, Users, Settings,
+  Single sign-on, Audit log, Account. Lockdown
   and the AD lock can be set on a rule, but are marked "from Z3" and have no
   effect.
 - Packaging: `packaging/docker/Dockerfile` (node:24 → rust:1-trixie →
@@ -751,12 +781,12 @@ Three remedies, all implemented on 2026-09-06:
 1. **Closing in bulk.** A checkbox per row (shift selects a range),
    `POST /api/alerts/ack` with a list of IDs, and "close everything
    matching the filter" with the *same* condition as the list (`alert_where`
-   in `api.rs` stands on its own for that reason). With thousands of rows,
+   in `api/alerts.rs` stands on its own for that reason). With thousands of rows,
    ticking them off page by page is not an interface.
 2. **`learning` arrives already settled.** The server sets `acknowledged_at`
    on intake; on an update such a row opens again if it gets a verdict that
    has to be reported. Anything closed by hand (`acknowledged_by` set) stays
-   closed.
+   closed, unless the verdict rises to `denied`.
 3. **A learning instruction from the central server to the agent.** New in the
    wire format: `ReportResponse.learn` (open instructions) and
    `Report.learn_done` (what the agent carried out), the table
@@ -801,7 +831,7 @@ its NAS devices after the update.
    lifting it, the AD lock as opt-in. Only here does the tool change anything
    on the customer's system, and only after observation data from Z2 at that
    same customer.
-4. **Z4 the Windows client agent, report only.** ETW (file and network, no
+4. **Z4 the Windows client agent, report only.** (implemented, see 4b) ETW (file and network, no
    driver), the counterpart to Mac v1.
 4b. **The Windows workstation (implemented).** `deelpe-winagent enroll --endpoint`
    starts the same correlator as the Mac service, fed from the event tracing
@@ -822,16 +852,20 @@ its NAS devices after the update.
      per field.
    - **Rule paths have to be complete at the endpoint.** A relative rule
      (`GL`) is resolved by the server through its share table; a workstation
-     cannot do that. Skipped rules go to the central server as a sensor with a
-     reason, otherwise a green rule that protects nothing would stand there.
+     cannot do that. For the shares of an enrolled Windows file server the
+     central server sends the finished path. A name that matches none of them
+     is left out before sending; the agent's own sensor for skipped rules
+     never sees it, so nothing warns about such a rule yet.
    - **Program identity from the Authenticode signature**: the publisher from
      the certificate as the "team", `OriginalFilename` from the version
-     resource as the "signing ID". With that the same ignore rules apply as on
-     the Mac (`Google LLC/chrome.exe`, `team:Microsoft Corporation`), and the
-     original name survives a rename of the file. Without a valid signature a
-     program counts as unknown: always report, never learn. The check is
+     resource as the "signing ID". With that the same ignore rules would fit
+     as on the Mac (`Google LLC/chrome.exe`, `team:Microsoft Corporation`),
+     but the central server does not hand out such a list yet, only the
+     allowed processes by name. The original name survives a rename of the
+     file. Without a valid signature a program counts as unknown: always report, never learn. The check is
      remembered per path and fetches no revocation lists — the service has no
-     outbound network access, and this does not change that.
+     outbound network access except to its central server, and this does not
+     change that.
    - **Path comparison without regard to upper and lower case**
      (`Config::under`). Windows paths are not case-sensitive; without that the
      protection fails exactly when somebody spells the share differently.
@@ -875,13 +909,15 @@ its NAS devices after the update.
      access under load is worthless. Filtering now happens **in the
      callback**, at the point where the mapping file object → path comes into
      being: only files under the protected folders get into the channel at
-     all. Filtering any later does not help, because by then the queue is
+     all, plus the writes of a process that has just read from one.
+     Filtering any later does not help, because by then the queue is
      already full. Whatever is dropped all the same is counted, and the
      counter goes to the central server as the sensor's state — a silent loss
      is worse than a red line in the dashboard.
 
 5. **Z5 blocking at the endpoint.** Mac with the developer account, Windows
-   with a minifilter.
+   with a minifilter. (Implemented for the network, on Windows without a
+   minifilter: the network cage.)
 
 Deliberately rejected: blocking in the kernel of the file server (a
 minifilter: months of work, and the server still does not see the problem),
@@ -892,8 +928,9 @@ its own (it cannot block), and multi-tenancy "retrofitted later".
 
 1. **M3 (done, 2026-09-12):** Linux sensors and the systemd unit. fanotify
    for file access, `ss` for the bytes sent. What is deliberately missing is
-   named in the sensors themselves; blocking on Linux is M4.
-2. **M4 (v2):** blocking at the endpoint's network. (USB/AirDrop shipped with
+   named in the sensors themselves; blocking on Linux came with M4.
+2. **M4 (v2, done without the allow/deny dialog):** blocking at the endpoint's
+   network, the cage of a strict folder. (USB/AirDrop shipped with
    the macOS agent on 2026-09-05.) Corresponds to Z5 above.
 3. **Z1–Z5:** the central server and the server agents, see the section above.
-   Z1 begins after the user confirms.
+   Z1, Z2 and Z4 are implemented, Z3 is open.

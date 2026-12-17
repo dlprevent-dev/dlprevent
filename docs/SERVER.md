@@ -15,7 +15,7 @@ intervene — with the strict folder as the first exception. Decisions:
   `DEELPE_SYSLOG_ADDR=0.0.0.0:514` in `/etc/deelpe-server/env` (the unit
   carries `CAP_NET_BIND_SERVICE` for that).
 - Its own CA in `DEELPE_DATA_DIR` (`ca.pem`, `ca.key`; the directory is
-  0700, root only). The server
+  0700, for the service account only). The server
   certificate is issued from it for `DEELPE_SERVER_NAMES`. Browsers warn
   until `ca.pem` is imported, or until a reverse proxy with its own
   certificate sits in front (`--ui-http`).
@@ -23,14 +23,16 @@ intervene — with the strict folder as the first exception. Decisions:
   (`journalctl -u deelpe-server` or `docker compose logs server`). Change it
   after signing in under Users → "Password". Interface, command line,
   protocol, documentation and the comments in the source are English.
-- The agent installers, under `DEELPE_DATA_DIR/agents/`, offered for download
-  in the dashboard.
+- The agent programs, under `DEELPE_DATA_DIR/agents/`, uploaded in the
+  dashboard and fetched from here by the enrollment command and by updates.
 
 ## Roles
 
-**Read only** may read the overview, alerts and access counts. Rules, agents,
-sources, groups, enrollment tokens, users, settings and the audit log are for
-**Admin** only — including through direct API calls.
+**Read only** may read the overview, alerts and access counts. Quarantine,
+rules, guard, agents, sources, groups, enrollment tokens, users, API keys,
+settings, single sign-on and the audit log are for **Admin** only — including
+through direct API calls. One exception there: `GET /api/binaries` lists and
+hands out the stored agent programs to every signed-in account.
 
 Read-only may not close warnings and may not send learning instructions.
 Signing in, signing out, changing one's own password and setting up one's
@@ -87,7 +89,8 @@ offers "Sign in with single sign-on".
 
 - **Users are added at the provider**, not in the dashboard: whoever is in
   the administrator group or the allowed group gets an account on their
-  first sign-in, with the role their group gives. An empty allowed group
+  first sign-in, with the role their group gives (unless **Create an account
+  on its first sign-in** is off). An empty allowed group
   lets in nobody but the administrator group; `*` lets in everyone the
   provider lets through, as read only — for Entra ID that is the whole
   tenant, guests and B2B accounts included. An empty administrator group
@@ -99,8 +102,10 @@ offers "Sign in with single sign-on".
   other group changes the role at their next sign-in.
 - **These accounts sign in at the provider only.** A password, code or
   passkey is refused for them, and the provider's MFA replaces the local
-  second factor. Removing someone at the provider ends their access; the
-  Users page shows them as "Single sign-on".
+  second factor. Removing someone at the provider stops their next sign-in;
+  a session still open runs on until it has been unused for 12 hours or the
+  account is deleted under Users. The Users page shows these accounts as
+  "Single sign-on".
 - **A local account is never taken over** by a provider sign-in of the same
   name, and an account is bound to the provider's subject (`sub`), not to
   the name, which can change and be handed on.
@@ -126,24 +131,41 @@ server: [INSTALL.md](INSTALL.md).
 
 The pages carry a heading only; what each one means is here.
 
-**Overview** — the open-alerts count holds hard limits and deviations only.
-New pairs and other observations stay under Alerts → Notices.
+**Overview** — the open-alerts count holds denied transfers, hard limits and
+deviations only. New pairs and other observations stay under Alerts → Notices.
 
-**Alerts and notices** — alerts are hard limits and deviations. Notices are
+**Alerts and notices** — alerts are denied transfers (a strict folder, or a
+request the LLM guard refused), hard limits and deviations. Notices are
 new pairs and other observations; they do not raise the red counter. The
 search covers user, process, folder, target, reason and file names. A click
 on a source narrows the list, shift-click selects a range.
 
-Under an expanded alert, **Explain** asks a language model to summarise the
-rule, the destination's reputation, the user's week and the agent log in
+Under an expanded alert, **Explain this alert** asks a language model to
+summarise the rule, the destination's reputation, the user's week and the agent log in
 three paragraphs — for administrators, if AI assistance is switched on; see
-"AI assistance".
+"AI assistance". **Investigate** shows administrators findings over everything
+the filter matches, without a model.
+
+**Quarantine** — copies out of strict folders that Windows and Linux agents
+have set aside. Administrators queue a restore or the permanent removal; the
+agent carries it out when it next reports (see "Strict folder").
 
 **Rules** — one protected folder per rule. A relative path such as `GL`
 matches every folder of that name on a NAS or file server; an absolute one
 such as `/Users/x/GL` or `D:\Shares\GL` only matches there. Workstations
 need the full path the machine itself sees, e.g. `\\srv01\GL`, because they
-have no share table to resolve a name against (see "Windows workstation").
+have no share table to resolve a name against; for shares of an enrolled
+Windows file server the central server fills it in (see "Windows
+workstation").
+
+**Guard** — the machines running the LLM guard, with the profile each of its
+routes uses, and the profiles themselves: allowed and denied tools, text
+rules, rules that only report, limits. A profile reports its findings or
+blocks them. Text rules match a literal phrase, at most 32 per profile
+including inherited ones, and start in *Report*. If a rule blocks too much,
+**Only report for this profile** in its alert switches that one rule to
+reporting. Setup and steps:
+[HERMES.md](HERMES.md#profiles-from-the-dashboard).
 
 **Agents** — the devices running the service. They report on the configured
 interval and pick up their rules while doing so. A certificate lasts two
@@ -168,10 +190,10 @@ over syslog (UDP or TCP, port 514). The server condenses on receipt and drops
 the raw line. A source appears by itself with the first packet, marked
 "Unconfirmed"; it raises alerts once an administrator clicks "Confirm".
 
-**Users** — administrators may change everything. "Read only" sees the same
-data but creates, changes and closes nothing (see "Roles"). The 2FA column
-shows what each account has set up; "Reset 2FA" removes it when a device is
-lost.
+**Users** — administrators may change everything. "Read only" sees the
+overview and the alerts but creates, changes and closes nothing (see
+"Roles"). The 2FA column shows what each account has set up; "Reset 2FA"
+removes it when a device is lost.
 
 **Account** — for everyone: own password, authenticator app, passkeys (see
 "Second factor").
@@ -219,8 +241,10 @@ sudo systemctl enable --now deelpe-server
 
 An administrator uploads the installer once — in **Agents → Enroll agent**,
 where the dialog offers it whenever nothing is stored yet. From then on the
-command shown there does everything on the device: download the program from
-this server, check its **SHA-256**, enroll, install the service, start it.
+command shown there does everything on a Windows device: download the program
+from this server, check its **SHA-256**, enroll, install the service, start
+it. On the Mac it downloads, checks and opens the app; the dialog shows the
+enrollment as a second command, for after **Install service…** in the app.
 
 The check is by **checksum, not by certificate**. A freshly installed machine
 does not know the central server's own CA yet, and a certificate error in the
@@ -239,12 +263,13 @@ Two artefacts cover three of the four roles:
 |---|---|
 | `deelpe-winagent.exe` | Windows workstation **and** Windows file server — the role is decided at enrollment (`--endpoint`), not by the file |
 | `DLPrevent.zip` | the macOS app bundle; the app installs the `deelpe` service itself |
-| — | **Linux has no artefact here.** `binaries::platform_for` returns `None` for it: nothing to download, and no update the dashboard can order. The `.deb` goes out through your own channel; only the token and the fingerprint come from here. |
+| `deelpe-linux-amd64`, `deelpe-linux-arm64` | **Linux, updates only.** The bare program, not the `.deb`: agents replace themselves with it. `binaries::platform_for` returns `None` for Linux, so the enrollment command has nothing to download. The first install goes out as a `.deb` through your own channel; only the token and the fingerprint come from here. |
 
 Where the files come from: `scripts/publish-agent.sh` (or
 `scripts/release-agent.sh`) for the Windows one, `apps/macos/DeelpeBar/build.sh`
 for the Mac one — it writes `build/DLPrevent.zip` ready for the upload, see
-`docs/INSTALL.md`, "Into the dashboard".
+`docs/INSTALL.md`, "Into the dashboard" — and `scripts/build-agent-deb.sh`
+for Linux, as `dist/deelpe-linux-<arch>`.
 
 The files live in the data directory, not in the database: they are
 megabyte-sized blobs, they belong next to the CA and the server certificate,
@@ -252,8 +277,9 @@ and an update is a file swap.
 
 ## Enrolling an agent
 
-In the dashboard: Agents → "Enroll agent" → label → device → token. The
-dialog shows the command and links the matching program directly.
+In the dashboard: Agents → "Enroll agent" → label → number of devices and
+validity (24 hours unless changed, a year at most) → device → token. The
+dialog shows the command, and the token only this once.
 
 On the Mac, in DLPrevent (gear → "Central server"), paste the command shown,
 or enter the address (IP or host name is enough, port 8444 is appended),
@@ -266,15 +292,16 @@ sudo deelpe central enroll https://<server>:8444 <token> --ca-sha256 <fingerprin
 
 What happens: the agent fetches `ca.pem` from the server and checks the
 fingerprint, generates a key locally, sends a CSR with the token, and gets
-its certificate. The token is burned afterwards. From then on the service
+its certificate. A token for one device is burned afterwards; with a higher
+number under **Devices** it enrolls that many, with none any number until it
+expires or is revoked. From then on the service
 reports every 30 s (Settings): status, new and updated warnings; it receives
 the central rules and takes the absolute paths from them into its protection
 list. `sudo deelpe central status` shows the state, `sudo deelpe central
 remove` disconnects.
 
 For many machines at once, see the mass rollout chapter in
-[INSTALL.md](INSTALL.md) — and read its first paragraph, because enrollment
-is the part that does not scale yet.
+[INSTALL.md](INSTALL.md#5-mass-rollout): one token covers the whole rollout.
 
 ## Strict folder: everything forbidden except the allow list
 
@@ -287,20 +314,23 @@ destination counts. Such warnings carry the verdict `denied`, apply from the
 very first byte (no 4 KB threshold) and are **never** learned or silenced;
 the learning phase does not change that.
 
-An entry is an IP or a network, each with an optional port, one per line:
+An entry is an IP or a network, each with an optional port, or a host name,
+one per line:
 
 ```
 10.0.0.7            # our file server, any port
 192.168.10.0/24:445 # SMB in the server segment
 203.0.113.9:443     # the company Nextcloud
+chatgpt.com         # browser connector only, subdomains included
 ```
 
-**No host names.** The service on the endpoint has no outbound network access
-of its own (by design) and cannot resolve anything; for a link, put the
-network behind it into the list. An empty list means nothing may leave at
-all.
+**Host names count only at the browser connector** (see below). The service on
+the endpoint has no outbound network access of its own (by design) and cannot
+resolve anything; on the network path, put the network behind a link into the
+list. An empty list means nothing may leave at all.
 
-**Enforce** enables the Windows workstation network cage and browser
+**Enforce** enables the network cage (Windows workstations, Linux, and Macs
+with the network filter enabled in the app) and, on Windows, the browser
 connector. The copy setting independently selects Report, Quarantine or
 Delete. See [Windows copy actions](INSTALL.md#windows-copy-actions) for
 the upgrade behaviour, local NTFS limits and validation status. With
@@ -338,8 +368,9 @@ deelpe-winagent service start
 ```
 
 The dashboard prints the matching command: Agents → "Enroll agent" →
-**Device: Windows workstation**. Without `--endpoint` the device is enrolled
-as a file server and reads a security event log that holds nothing for it.
+**Device: Windows**, **Role: Workstation**. Without `--endpoint` the agent
+enrolls as a file server, and the server refuses that for a token made for a
+workstation.
 
 The agent uses the same correlator as the Mac: a process that read from a
 protected folder counts as touched; if it then sends outward, a warning
@@ -358,9 +389,13 @@ revocation lists are not fetched.
 
 **Rule paths must be complete.** On the server a rule may be called `GL` and
 matches any share of that name; a workstation has no share table and cannot
-resolve it. There the rule needs the path the machine sees: `\\srv01\GL` or
-`G:\GL`. Skipped rules are reported by the agent as a sensor with a reason,
-so that no green rule in the dashboard protects nothing.
+resolve it. For the shares of an enrolled Windows file server the central
+server sends the finished paths, under the server's short name, long name and
+address. For any other share the rule needs the path `\\srv01\GL`, not a
+mapped letter such as `G:\GL`: the sensor reports the share behind the letter.
+A name that matches none of these shares is not sent to the workstation: the
+rule protects nothing there, and nothing warns about it. When in doubt, enter
+the full path.
 
 **What the workstation does not see: share to share.** If somebody copies a
 file from `\\srv01\GL` to another share, both paths run through the SMB
@@ -408,7 +443,7 @@ credits file events to the process that **opened** the handle, not to the one
 named in the event header. Without that, a copy to a freshly created folder
 went unnoticed while a copy to the desktop happened to work.
 
-### Blocking the browser upload: only Firefox today
+### Blocking the browser upload
 
 Everything else on this page reports **after** the bytes are gone. The one
 exception is the browser's own content-analysis connector: before an upload,
@@ -419,22 +454,25 @@ dashboard gets an alert with the destination URL. This is also the only place
 where a host name in the allow list works — the browser hands us the URL,
 the network path only ever sees an IP.
 
-**It is set up for Firefox (≥ 137) and for nothing else.** `service install`
-writes the policy under
-`HKLM\SOFTWARE\Policies\Mozilla\Firefox\ContentAnalysis`; Firefox reads it
-at start-up, so a running browser has to be restarted once. Chrome speaks the
-same protocol but reads its own policy keys, which the agent does not write
-yet. Edge cannot be done at all from here: Microsoft only accepts DLP
-connectors from onboarded partners, and `EdgeFileUploadBlockedForUrls` — which
-would do exactly this per URL — is not supported on Windows.
+**Firefox (≥ 137) needs nothing further; Chrome and Edge need an enrollment
+token.** `service install` writes the policies, and every service start
+writes them again: for Firefox under
+`HKLM\SOFTWARE\Policies\Mozilla\Firefox\ContentAnalysis`, for Chrome and Edge
+under `HKLM\SOFTWARE\Policies\Google\Chrome` and
+`HKLM\SOFTWARE\Policies\Microsoft\Edge`. The browser reads them at start-up,
+so a running one has to be restarted once. Chrome and Edge honour the
+connector only when they are cloud-managed. Put the token from Chrome Browser
+Cloud Management or the Microsoft Edge management service into **Settings →
+Interfaces**; the agents pick it up on their next report and write it to the
+browser. An empty field removes it again.
 
-So an upload to an AI service **in Chrome or Edge is not blocked**. It is
-still reported afterwards, like every other send, and the copy rules above
-still apply — but nothing stops it, and the network cage does not step in
-either: browsers are deliberately left out of it, because they belong to this
-connector. If a strict folder has to hold against a browser upload today,
-Firefox is the browser, and the rest belongs at the proxy or in
-`URLBlocklist` by group policy.
+So an upload to an AI service **in Chrome or Edge without that token is not
+blocked**. It is still reported afterwards, like every other send, and the
+copy rules above still apply — but nothing stops it, and the network cage
+does not step in either: browsers are deliberately left out of it, because
+they belong to this connector. If a strict folder has to hold against a
+browser upload, use Firefox or an enrolled Chrome or Edge, and the rest
+belongs at the proxy or in `URLBlocklist` by group policy.
 
 One more limit worth knowing: paste and drag-and-drop are intercepted, but
 only a request that carries a **file path** is judged. Marking cells in a
@@ -529,26 +567,27 @@ immediately but waits until the agent next reports.
 
 ## Updating agents from the dashboard
 
-Upload the agent program in the **Agent program** panel at the top of the
+Upload the agent program in the **Agent programs** panel at the top of the
 Agents page — one row per platform, each with its checksum and a *Replace*
 button. The first twelve characters of that checksum are the same value the
 agent list shows in the Version column, so you can see at a glance who is
 already on it. The list shows
-its checksum and marks every agent that runs a different one as
-**outdated**. That marking is always there. Sending the program out takes
+its checksum and marks every Windows and Linux agent that runs a different
+one as **outdated**. That marking is always there. A Mac is never marked and
+never updated from here: it cannot replace itself. Sending the program out takes
 one of two deliberate acts:
 
 - the **`Update` button** in an outdated agent's row — that one agent, on
-  its next report;
+  its next report — or above the list, for the agents you ticked;
 - **Settings → Interfaces → "Update agents from here"**, off by default —
-  all of them, as they report in.
+  all Windows and Linux agents, as they report in.
 
 Either way the agent fetches the program over the same mTLS connection as
 its report, verifies it against the checksum the central announced,
 replaces itself and restarts into it.
 
 Do one device with the button first and watch it come back. The switch
-replaces the program on **every** enrolled device, so check the checksum
+replaces the program on **every** Windows and Linux agent, so check the checksum
 before you flip it. Rollout details, the recovery action a
 pre-existing installation needs, and what to do if a new program does not
 come up: [INSTALL.md](INSTALL.md).
@@ -625,7 +664,7 @@ week. Whether that process turns up on other machines too. What the agent
 logged around that minute. Five places, one alert at a time.
 
 **Settings → Assistant** hands that legwork to a language model. In every
-expanded alert an **Explain** button appears; the central server gathers
+expanded alert an **Explain this alert** button appears; the central server gathers
 those five things into one dossier, asks the model to summarise it, and
 shows three short paragraphs — what happened, why it was flagged, what to
 check next.
@@ -640,6 +679,12 @@ from an agent's log, and the log itself is administrators-only
 (`/api/agents/{id}/log`). Were the explanation readable by everyone, a
 read-only account would reach exactly the lines the route responsible for
 them refuses — and the summary retells them anyway.
+
+**Investigate** on the Alerts page looks at everything the filter on screen
+matches instead of one alert — alerts and notices, open and done; also for
+administrators. The findings come from the database, without a model. Only
+**AI summary** underneath sends a dossier of them to the model, and the same
+dossier asked of the same model again is answered from the database.
 
 ### Which model
 
@@ -677,22 +722,22 @@ Where that goes is decided by the base URL alone:
 - **Anything else** is your own call. Reading this kind of metadata is
   precisely what this tool exists to prevent elsewhere.
 
-The status panel says which of the two you have: an endpoint inside your own
-network is marked *stays in your network*, everything else *leaves the
-network*.
+The status panel says which of the two you have: a private IP address or
+`localhost` is marked *stays in your network*, everything else *leaves the
+network* — any other host name too, even one inside your own network.
 
 Every dossier is stored word for word next to the answer it produced, and
 can be read back under **What was sent to the model** in the alert. Every
 explanation is also written to the audit log with the endpoint it went to.
 The question "what exactly went out?" has an answer in this tool.
 
-Two brakes: the master switch is off from the factory, and **Explanations
+Two brakes: the master switch is off from the factory, and **Questions
 per day** (50 by default) stops the day once that many were asked for.
-Asking the same alert again counts again — it costs again, and so does
-**Test connection**. The count comes from the audit log, so restarting the
+Asking the same alert again counts again — it costs again, and so do an
+**AI summary** that goes to the model and **Test connection**. The count comes from the audit log, so restarting the
 server does not reset it.
 
-Changing the base URL to a **different host** drops the stored API key. A key
+Changing the base URL to a **different host**, port or scheme drops the stored API key. A key
 belongs to the service it was issued for; without this, saving a new address
 would send your Infomaniak token to whatever now stands there, while the form
 still said only "A key is stored".
@@ -726,8 +771,8 @@ then shows as "expired" in the list; otherwise the central server could not
 tell it apart from a switched-off machine. The way back is a fresh enrollment
 with a new token; revoke and delete the old entry afterwards.
 
-For that, a device has to have failed to deliver a single report for two
-years — anything reporting regularly renews long before.
+For that, a device has to have been out of contact for the whole of the last
+30 days before expiry — anything reporting regularly renews in that window.
 
 ## Revoking and deleting an agent
 
@@ -738,7 +783,8 @@ merely tidied up.
 
 What stays on deletion: **the warnings.** They are the record and carry the
 device name in the row itself, so they stay readable. What goes with it:
-rules that applied only to this device, and its access counts.
+rules that applied only to this device, its access counts, its log and its
+entries on the Quarantine page.
 
 ## NAS over syslog
 
@@ -768,7 +814,7 @@ Ceilings on the receiver: a line longer than 16 KiB is dropped (over TCP it
 closes the connection), a TCP connection without a line for 15 minutes is
 closed, at most 256 TCP connections are open at once (more are closed right
 away), and one source follows at most 50,000 (user, rule) pairs. A full
-receive queue drops lines and says so in the log. If the receiver ever stops on its
+receive queue drops UDP lines and says so in the log. If the receiver ever stops on its
 own, it is started again within five seconds with an error in the log.
 
 If you have no syslog source, switch the receiver off entirely under
@@ -790,7 +836,7 @@ After the learning phase (Settings) the baseline reports as well.
 ## API keys for a SIEM or a script
 
 A SIEM or a cron job that wants the alerts has no browser and no session
-cookie. Settings → **API keys** creates a key for it.
+cookie. Settings → Interfaces → **API keys** creates a key for it.
 
 - A key is **read only**, and narrower than a read-only account: it reaches
   exactly `/api/me`, `/api/overview`, `/api/alerts` and `/api/counts`. It
@@ -848,15 +894,20 @@ Three things trigger an email, each its own switch:
   colours earlier, after three missed reports; a colour wakes nobody and an
   email does, so the email is the more patient of the two. Raise it if
   laptops going to sleep keep sending you down-and-up pairs.
-- **A destination with a bad reputation** — the target address is known bad
-  at AbuseIPDB, even if the flow itself stayed under every limit. Needs IP
+- **A destination with a bad reputation** (off by default) — the target
+  address is known bad at AbuseIPDB, from the score in *Bad from a score of*
+  (default 50), even if the flow itself stayed under every limit. Needs IP
   reputation switched on (see Settings → Reputation); only the cache is read,
   so this never costs a lookup of its own.
 
 **One email per window, not one per event.** *Collect for* (default 5
 minutes) is both the digest window and the rate limit: a mass copy that
-raises two hundred alerts costs one email listing them, not two hundred. At
-most 50 alerts are listed by name, the rest are counted. The window survives a
+raises two hundred alerts costs one email listing them, not two hundred.
+Endpoint alerts with the same device, user, process, verdict and path share one entry that
+names up to three of their destinations. At most 50 entries are listed, the
+rest are counted. An LLM guard alert says what was found, by which rules, how
+often it was seen and refused, and the model, route and profile where known.
+The window survives a
 restart of the central server (it is kept in `settings`, not in memory), so
 restarting does not release a held-back email early.
 
@@ -922,22 +973,30 @@ are marked *(admin)*. Bodies and responses are JSON.
 | `POST /api/account/totp`, `POST /api/account/totp/enable`, `DELETE /api/account/totp` | authenticator app: start (secret, otpauth URL, QR as SVG), confirm with `{"code"}`, turn off |
 | `POST /api/account/passkeys`, `POST /api/account/passkeys/finish`, `DELETE /api/account/passkeys/{id}` | passkeys: start with `{"password"}`, finish with `{"label","credential"}`, remove |
 | `GET /api/overview`, `GET /api/counts` | dashboard tiles, reads per folder |
-| `GET /api/alerts` | alerts; `category`, `open`, `verdict`, `kind`, `agent`/`source`, `q` text filter |
-| `POST /api/alerts/{id}/ack`, `POST /api/alerts/ack` | close one alert, or every alert matching the filter |
-| `POST /api/alerts/{id}/learn` | mark a notice's pair as known *(admin)* |
+| `GET /api/alerts` | alerts; `id`, `category`, `open`, `verdict`, `kind`, `agent`/`source`/`origin`, `rep`, `hours`, `q` text filter; `sort`, `dir`, `limit`, `offset` |
+| `GET /api/alerts/count` | how many alerts the same filter matches, counted up to 10,000 |
+| `GET /api/investigate`, `POST /api/investigate/summary` | findings over everything the same filter matches, open or done; have the model summarise them *(admin)* |
+| `POST /api/alerts/{id}/ack`, `POST /api/alerts/ack` | close one alert, or the listed `ids`, or with `all` every alert matching the filter *(admin)* |
+| `POST /api/alerts/{id}/learn` | an endpoint alert's pair: `{"action":"remember"}` marks it as known, `{"action":"flag"}` always reports it *(admin)* |
 | `GET /api/alerts/{id}/explain` | the stored explanation of an alert, or `null` *(admin: the dossier quotes the agent log)* |
 | `POST /api/alerts/{id}/explain` | gather the dossier, ask the model, store the answer *(admin)* |
 | `GET /api/assist`, `POST /api/assist/test` | state of the AI assistance; test the endpoint without sending alert data *(admin)* |
 | `GET /api/reputation` | IP reputation: whether it is active, what today's budget has left, and the cached verdict for the addresses in `ips` (comma-separated, at most 500) |
 | `POST /api/reputation/{ip}` | look this address up again — costs one query against the daily budget *(admin)* |
 | `GET/POST /api/rules`, `PUT/DELETE /api/rules/{id}` | folder rules *(admin)* |
-| `GET /api/agents`, `GET /api/groups`, `GET /api/agents/{id}/log` | agents; AD groups seen; agent log *(groups, log: admin)* |
+| `GET /api/guard` | LLM guard: the profiles, and every machine with a guard, what it is to run and what it runs *(admin)* |
+| `POST/PUT/DELETE /api/guard/profiles/{name}` | create, change, remove a guard profile; `PUT` also takes `{"report_only_rule": "…"}` to switch a single rule to report *(admin)* |
+| `PUT /api/guard/hosts/{agent}` | which profile the routes of this machine's guard get: `{"default","routes"}` *(admin)* |
+| `GET /api/quarantine`, `POST /api/quarantine/{agent}/{entry}` | quarantined copies; order a restore or delete with `{"revision","action"}` *(admin)* |
+| `GET /api/agents`, `GET /api/groups`, `GET /api/agents/{id}/log` | agents; AD groups seen; agent log *(admin)* |
+| `POST /api/agents/{id}/finish-learning`, `POST /api/agents/finish-learning` | end the learning phase of one agent, or of every endpoint agent still in it *(admin)* |
+| `POST /api/agents/bulk` | `finish_learning`, `update`, `revoke` or `delete` for the agents in `ids` *(admin)* |
 | `POST /api/agents/{id}/update` | order this one agent to fetch the stored program on its next report *(admin)* |
 | `GET /api/release`, `POST /api/release/check`, `POST /api/release/fetch` | the configured release source and what it last saw; look now; download, verify the signature and store *(admin)* |
 | `DELETE /api/agents/{id}`, `DELETE /api/agents/{id}/delete` | revoke certificate; delete the record *(admin)* |
 | `GET /api/sources`, `PUT/DELETE /api/sources/{id}` | syslog sources *(admin)* |
 | `GET/POST /api/tokens`, `DELETE /api/tokens/{id}` | enrollment tokens *(admin)* |
-| `GET/POST /api/users`, `DELETE /api/users/{id}`, `POST /api/users/{id}/password`, `DELETE /api/users/{id}/second-factor` | dashboard accounts; new password; reset second factor *(admin)* |
+| `GET/POST /api/users`, `DELETE /api/users/{id}`, `POST /api/users/{id}/password`, `DELETE /api/users/{id}/second-factor` | dashboard accounts; new password; reset second factor *(admin; everyone may change their own password, with `old_password`)* |
 | `GET/POST /api/keys`, `DELETE /api/keys/{id}` | API keys *(admin)* |
 | `GET/PUT /api/settings` | settings *(admin)* |
 | `GET /api/notifications`, `POST /api/notifications/test` | state of the email sending; send a test email *(admin)* |
@@ -949,8 +1008,10 @@ are marked *(admin)*. Bodies and responses are JSON.
 The agent port (8444) speaks a separate, smaller protocol: `GET /agent/ca`
 (the CA, no authentication), `POST /agent/enroll` (token in, one use counted, client
 certificate out), `GET /agent/binary/{platform}` (the installer, checked by
-the enrollment command against its SHA-256), and with client certificate
-`POST /agent/report` and `POST /agent/renew`. The wire format is pinned in
+the enrollment command against its SHA-256; needs a valid enrollment token in
+the `X-Deelpe-Token` header), and with client certificate
+`POST /agent/report`, `POST /agent/renew`, `POST /agent/quarantine` and
+`GET /agent/binary` (the program for an update). The wire format is pinned in
 `crates/deelpe-server/tests/central_wire.rs`.
 
 ## Environment variables
