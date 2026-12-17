@@ -19,7 +19,7 @@ and then sends data outward.
 
 ---
 
-[DLPrevent v0.3.2](https://github.com/dlprevent-dev/dlprevent/releases/tag/v0.3.2)
+[DLPrevent v0.3.3](https://github.com/dlprevent-dev/dlprevent/releases/tag/v0.3.3)
 includes agents for Windows and Linux. **macOS remains experimental.**
 The [previous Mac build](https://github.com/dlprevent-dev/dlprevent/releases/tag/v0.2.0)
 is available for testing.
@@ -84,8 +84,8 @@ Two parts, usable separately:
   the Mac. Runs on its own, with no outbound network access.
 - **Central server.** A dashboard with login that agents report to, syslog
   intake for NAS boxes without an agent (Synology, QNAP, TrueNAS/Samba), and
-  rules for business-critical folders with an emergency brake and a learned
-  baseline per user.
+  rules for business-critical folders with an alert on mass access and a
+  learned baseline per user.
 
 ### Quarantine
 
@@ -103,8 +103,10 @@ For a Linux host that runs **Hermes**:
   container between the agent and its model provider that reports prompt
   injections and data on its way out. The Linux agent needs nothing extra:
   it already reads the agent's tool calls and the guard's findings, and shows
-  both on the dashboard once the guard runs next to it. See
-  [docs/HERMES.md](docs/HERMES.md).
+  both on the dashboard once the guard runs next to it. Under **Setup →
+  Guard** administrators can make the guard's profiles, add text rules and
+  assign a profile to each route. See
+  [docs/HERMES.md](docs/HERMES.md#profiles-from-the-dashboard).
 
 For larger organisations, an **[enterprise edition](#enterprise-edition)**
 adds four-eyes approval, legal hold, alert retention past ten years, a
@@ -277,8 +279,11 @@ never learned and always reported.
 ## Central server (dashboard for several devices)
 
 For environments with file servers, NAS boxes and several workstations. One
-installation per customer, deliberately without tenants. Docker or
-Ubuntu/Debian package and an RPM for EL9. See the [Linux VM results](docs/INSTALL.md#linux-vm-checks) for the tested kernels and architectures.
+installation per customer, deliberately without tenants. The server runs in
+Docker or from an Ubuntu/Debian package. The Linux agent comes as a deb, or as
+an [RPM for EL9](docs/INSTALL.md#rpm-for-enterprise-linux-9) you build yourself.
+See the [Linux VM results](docs/INSTALL.md#linux-vm-checks) for the tested
+kernels and architectures.
 
 - **Dashboard with login:** open alerts, verdicts, reads per folder, top
   readers, working through warnings. Narrow the list by time, source,
@@ -313,16 +318,19 @@ Ubuntu/Debian package and an RPM for EL9. See the [Linux VM results](docs/INSTAL
 - **NAS over syslog:** Synology, QNAP, TrueNAS/Samba send their file access
   log to the server; sources appear with the first packet and raise alerts
   once an administrator confirms them.
-- **Rules for critical folders:** strict folder with allow list, emergency
-  brake on mass access, learned baseline per user.
+- **Rules for critical folders:** strict folder with allow list, hard-limit
+  alert on mass access, learned baseline per user.
 - **Email notifications:** SMTP to any server, with a switch each for
   alerts, an agent that stops reporting, and a destination with a bad
   reputation. One digest per window, not one mail per event.
-- **AI assistance (optional).** An **Explain** button in an alert: the server
+- **Investigate:** findings over everything the alert filter matches: where
+  data went, how much and when. The database answers; no model is asked.
+- **AI assistance (optional).** **Explain this alert** in an alert: the server
   gathers what an administrator would otherwise look up by hand — the rule
   that matched, the destination's reputation, the same user's week, the same
   process across the fleet, the agent's log around that minute — and has a
-  language model summarise it in three paragraphs. It decides nothing and
+  language model summarise it in three paragraphs. **AI summary** does the
+  same for the findings of an investigation. It decides nothing and
   runs only on a click. Any OpenAI-compatible endpoint: Ollama in your own
   network, where nothing leaves the house, or a hosted one such as Infomaniak.
   Off by default; what went out is stored word for word next to the answer.
@@ -339,7 +347,8 @@ of a strict folder stay open.
 
 What does stop an upload works before the first byte and needs no driver: the
 browser connector refuses and knows the target URL, and the network cage takes
-the network from a program that has read from a strict folder. In **Firefox**
+the network from a program that has read from a strict folder. Browsers are
+left out of the cage on Windows, because they belong to the connector. In **Firefox**
 (137 and newer) the upload is blocked as soon as the agent is installed; its
 policy is written there and then.
 

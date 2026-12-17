@@ -6,7 +6,7 @@ enrollment, expired agents) are in
 
 ## Mac
 
-**Red bar "Full Disk Access missing", log shows
+**Red bar "The service lacks “Full Disk Access”", log shows
 `ES_NEW_CLIENT_RESULT_ERR_NOT_PERMITTED`.** The service has no Full Disk
 Access, so it sees no file access. Grant it to the *responsible program*:
 as a LaunchDaemon that is `/usr/local/bin/deelpe` (System Settings →
@@ -27,8 +27,8 @@ then `sudo launchctl bootstrap system /Library/LaunchDaemons/ch.deelpe.daemon.pl
 **Service does not start or is killed with Bitdefender installed.** The
 antivirus blocks the binary. Add an exception for `/usr/local/bin/deelpe`.
 
-**Orange icon in the menu bar.** A protected folder lives inside a sync
-folder (iCloud Drive, Nextcloud, Dropbox, OneDrive). The sync client is on
+**Orange cloud icon next to a folder in the app.** A protected folder lives
+inside a sync folder (iCloud Drive, Nextcloud, Dropbox, OneDrive). The sync client is on
 the exception list, so data leaves through it without a warning. Move the
 folder out of the sync tree or accept the gap.
 
@@ -39,8 +39,10 @@ or the antivirus (both above).
 
 **Red bar "config.json changed outside the service" (or `learned.json`).**
 The file was edited behind the service's back; the checksums no longer
-match, and `/var/lib/deelpe/changes.log` gets a line. Intended: **Restart
-service…** in the app. Not intended: read `changes.log`, then check who has
+match, and `/var/lib/deelpe/changes.log` gets a line. Intended: **Reinstall
+service…** in the app loads the edited file; the bar stays until the service
+writes that file itself again, for `config.json` with the next change you make
+through the app. Not intended: read `changes.log`, then check who has
 root.
 
 **A process reports constantly.** A backup tool, indexer or similar reads
@@ -99,9 +101,9 @@ missing. *No network filter in this app* — the app in `/Applications` was
 built without a Developer ID and carries no filter (INSTALL.md → Network
 blocking). *The network filter relay ended* — the filter is not activated or
 was switched off in System Settings; `/var/log/deelpe.log` has the relay's own
-line (`DeelpeCageRelay: …`). *No answer within 2 s* — the filter
-hangs; `systemextensionsctl list` shows its state. As on Windows, the cage
-fails open and the message stays until a cage arms successfully.
+line (`DeelpeCageRelay: …`). *no answer from the network filter within
+2 s* — the filter hangs; `systemextensionsctl list` shows its state. As on
+Windows, the cage fails open and the message stays until a cage arms successfully.
 
 **Red sensor "network cage" on Linux.** *run nft* — `apt install nftables`.
 *No cgroup v2 hierarchy* — the machine boots with the legacy cgroup layout
@@ -118,7 +120,7 @@ always the service, almost never the network. In this order:
 ```bash
 systemctl is-active deelpe                              # 1
 sudo deelpe central status                              # 2
-sudo grep 'central:' /var/lib/deelpe/agent.log | tail   # 3
+sudo grep -E 'central:|report not accepted' /var/lib/deelpe/agent.log | tail   # 3
 ```
 
 1. Not `active`: `sudo systemctl enable --now deelpe`, then
@@ -130,13 +132,13 @@ sudo grep 'central:' /var/lib/deelpe/agent.log | tail   # 3
    `apt install --reinstall ./deelpe_*_amd64.deb` to replace one.
 2. "Not connected": the enrolment never landed. A token works once, so make
    a new one in the dashboard.
-3. Every failure towards the central server is logged with this prefix —
-   certificate, fingerprint, refused connection.
+3. Every report that fails is logged as `report not accepted`, with the
+   reason — certificate, refused connection.
 
 "Offline" in the dashboard means no report for three times the reporting
-interval, so about 90 seconds. A row that is there with "never seen" means
-the enrolment worked and only the reporting is failing; no row at all means
-the enrolment never reached the server (`nc -vz <server> 8444`).
+interval, so about 90 seconds. A row that is there with "never" under
+*Last report* means the enrolment worked and only the reporting is failing; no
+row at all means the enrolment never reached the server (`nc -vz <server> 8444`).
 
 **`deelpe status` shows `fanotify` red.** The service needs root
 (`CAP_SYS_ADMIN`); a `User=` in the unit takes it away. The message names
@@ -165,9 +167,9 @@ being watched.
 **Agent cannot reach the server, certificate errors, expired agents.**
 [INSTALL.md → When it goes wrong anyway](INSTALL.md#when-it-goes-wrong-anyway).
 
-**The dashboard shows the old version after an update.** The version in the
-footer is the one compiled into the image, so the build used old code or the
-old image is still running. Check in this order:
+**The dashboard shows the old version after an update.** The version on the
+*Overview* page is the one compiled into the image, so the build used old code
+or the old image is still running. Check in this order:
 
 - `git status -sb` in the checkout says `ahead N, behind M` — `git pull`
   refused. The history on GitHub was rewritten once, on 2026-09-30 before the
@@ -198,8 +200,8 @@ usual ones:
   not one of their own addresses, and some accept it and drop it silently.
 
 The email goes out at most once per *collect for* window, so a freshly raised
-alert can wait that long. `Since restart` on the same page counts what really
-left the building.
+alert can wait that long. An attempted upload in the browser does not wait.
+`Since restart` on the same page counts what really left the building.
 
 ## "recovery action not set (Access is denied)" on `service start`
 

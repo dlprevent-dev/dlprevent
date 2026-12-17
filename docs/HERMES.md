@@ -51,7 +51,7 @@ any other program.
   called it through its `tool_call`. If the route has a
   [profile of the guard](https://github.com/dlprevent-dev/dlprevent-guard#profiles),
   the alert says which.
-- **A `denied` alert per refused open** in a guarded folder, naming the
+- **A `denied` alert per refused program** in a guarded folder, naming the
   program (`cat`, `bash`, `python3` …) and the file.
 
 What you do **not** see: a message like "hi" produces nothing — only tool
@@ -61,9 +61,9 @@ An email, phone or IP address in the conversation, a link into your own network
 or a photo is no alert either: the guard keeps those in `hints.jsonl` beside the
 verdict log. `"report_hints": true` in a profile makes alerts of them.
 
-Expect some flags that are not attacks, such as `cipher_payload` on a subagent's
-instructions, which Hermes writes itself and which carry format strings like
-`'+%Y-%m-%d %H:%M'`. In flag mode they are notices; mark them done.
+Expect some flags that are not attacks, such as `cipher_payload` on a log you
+paste into the chat, whose session IDs and hashes read as leetspeak. In flag
+mode they are notices; mark them done.
 
 ## Install
 
@@ -73,7 +73,7 @@ On the Hermes host, as root.
 ([INSTALL.md](INSTALL.md#4-agent-on-linux)):
 
 ```bash
-sudo apt install ./deelpe_0.1.6-1_amd64.deb
+sudo apt install ./deelpe_*_amd64.deb
 deelpe status          # sensors hermes, llm guard and open guard are listed
 ```
 
@@ -246,7 +246,7 @@ Hermes rarely uses one provider. Subagents (`delegation:`) and helper tasks
 (`auxiliary:`) in `config.yaml` often name their own — in the lab,
 OpenRouter — and further `custom_providers` are one `/model` away. Whatever
 does not go through the guard is not scanned. One guard serves them all
-(`GUARD_UPSTREAMS`, from `e0275e4`); each is reached under its own name, with
+(`GUARD_UPSTREAMS`, from `cad44d6`); each is reached under its own name, with
 its own key held by the guard.
 
 In the guard's `.env` — the base URL of each provider, without `/v1`:
@@ -286,7 +286,8 @@ gone; the guard log and Hermes's own errors then say which.
 ## Guarded folders
 
 What Hermes must never read or change, but does not need for its own work.
-In `/etc/deelpe/config.json`, then `systemctl restart deelpe`:
+In the dashboard, a rule under *Rules* with *Linux open guard* (agent 0.3.0 or
+newer), or in `/etc/deelpe/config.json`, then `systemctl restart deelpe`:
 
 ```json
 "guarded": [
@@ -327,9 +328,10 @@ were marked. The mechanism and its limits:
 
 **Do not guard** `~/.hermes` (Hermes reads its own configuration and keys
 there and stops working), `/etc` as a whole (certificates, DNS), or single
-files — only folders can be guarded. Hermes's own keys in `~/.hermes/.env`,
-`auth.json` and `google_token.json` are therefore protected by the guard's
-`agent_secret_path` rule only, which stops a request only in block mode.
+files — only folders can be guarded. Hermes's own keys in `~/.hermes/.env`
+and `auth.json` are therefore protected by the guard's `agent_secret_path` rule
+only, which stops a request only in block mode; `google_token.json` is not
+covered by it.
 
 ## Hardening Hermes itself
 
@@ -495,8 +497,8 @@ read the folder from your own SSH session.
 | `No messaging platforms enabled`, the bot is silent | the service runs with an empty `HERMES_HOME` | step 5 |
 | `FATAL: a live process holds a deleted state.db-wal` | a process kept an old copy of Hermes's database open (an early 0.1.6 build of the agent held a connection) | install the current agent; find others with `grep -l 'state.db-.*(deleted)' /proc/*/maps`; never delete the WAL by hand |
 | Agent log empty although Hermes works | Hermes saved nothing (see the line above), or the call was not a tool call | `journalctl -u hermes-gateway | grep FATAL`; ask for something that needs a tool |
-| Many guard alerts on ordinary tool output | guard older than `a9faa21` scanned tool results with prompt heuristics | `git pull && docker compose up -d --build` |
-| A guard alert "data-drop service" when Hermes only *warned* about an attack | guard older than `e0275e4` checked the prose of the answer, not just its tool calls | `git pull && docker compose up -d --build` |
+| Many guard alerts on ordinary tool output | guard older than `3322a74` scanned tool results with prompt heuristics | `git pull && docker compose up -d --build` |
+| A guard alert "data-drop service" when Hermes only *warned* about an attack | guard older than `cad44d6` checked the prose of the answer, not just its tool calls | `git pull && docker compose up -d --build` |
 | Guard log full of `GET /api/tags`, `/props`, `/version` -> 404 | harmless: Hermes takes a `127.0.0.1` address for a local model server and probes for Ollama and llama.cpp endpoints the provider does not have | nothing to do; `GET /v1/models -> 200` means the key works |
 | Alerts from the guard do not show on the dashboard | usually a stale view | reload, clear the filters; on the host `deelpe alerts | head` lists the newest and `journalctl -u deelpe | grep 'central: reported'` shows the report went out |
 | A second provider still answers after its key became a placeholder | a key in Hermes's credential pool (`hermes auth list`, `manual`) | `hermes auth remove <provider> <id>` |
@@ -513,8 +515,8 @@ read the folder from your own SSH session.
 
 - **Hermes runs as root here.** A hijacked agent can still `systemctl stop
   deelpe` or `docker stop` the guard; the dashboard then shows the agent
-  offline, nothing more. Running Hermes as an unprivileged user is the real
-  fix and a separate step (move `/root/.hermes`, its caches under
+  offline or *Guard not running*, nothing more. Running Hermes as an
+  unprivileged user is the real fix and a separate step (move `/root/.hermes`, its caches under
   `/root/.cache`, file ownership).
 - **Only what goes through the guard is scanned.** Subagents and auxiliary
   tasks configured with their own provider (`delegation`, `auxiliary` in
@@ -522,8 +524,8 @@ read the folder from your own SSH session.
   it too ([Every provider through the guard](#every-provider-through-the-guard)).
 - **Attribution is by text and time.** A tool call is joined to the program
   it started by its command line within 2 s before to 30 s after the call.
-  Two users running the same command in the same seconds get the first
-  call. Exact joining needs Hermes to pass a call ID to its children.
+  If two users run the same command in the same seconds, the alert can name
+  the wrong one. Exact joining needs Hermes to pass a call ID to its children.
 - **Block mode holds a streamed answer until it has ended.** Hermes gets
   each answer in one piece. In flag mode it streams through and is only
   reported.

@@ -21,8 +21,8 @@ deelpe daemon (root)              DLPrevent.app / deelpe CLI (no root)
 
 On macOS the sensors are Apple's own tools (`eslogger`, `nettop`), so no
 kernel extension and no entitlement are needed. On Windows they are event
-tracing (Kernel-File, Kernel-Network), which likewise needs no driver — only
-blocking does. On Linux it is `fanotify` in the kernel plus `ss` from
+tracing (Kernel-File, Kernel-Network), which likewise needs no driver.
+On Linux it is `fanotify` in the kernel plus `ss` from
 iproute2, for the same reason: the counter we need is one the kernel already
 keeps. The service has no outbound network access of its own; the one
 exception is the connection to a central server, once the device has been
@@ -42,7 +42,7 @@ check is not in the app: it has been the central server's job since
 | `crates/deelpe-server` | Central server: dashboard API, agents, syslog, Postgres |
 | `apps/macos/DeelpeBar` | Menu-bar app (Swift) |
 | `apps/web` | Central server interface (Svelte), embedded into the server binary |
-| `packaging` | LaunchDaemon, LaunchAgent, systemd units, Dockerfile, .deb |
+| `packaging` | LaunchDaemon, LaunchAgent, systemd units, Dockerfile, .deb, .rpm |
 
 The access meter (a fixed emergency brake plus a learned baseline) and the
 wire format between agent and central server live in `deelpe-core`: syslog
@@ -63,6 +63,10 @@ out — see the script's header for why that matters):
 ```bash
 scripts/build-agent-deb.sh [amd64|arm64]   # → dist/
 ```
+
+The RPM for EL9 wraps the binary from that package and is built on an EL9
+machine (`scripts/build-agent-rpm.sh`), see
+[INSTALL.md](INSTALL.md#rpm-for-enterprise-linux-9).
 
 macOS app (builds the service too, bundles it with the plists):
 
@@ -196,13 +200,13 @@ with the `CREATEDB` right (only `central_wire.rs` runs without one); see
 set, against a real instance, and is skipped otherwise.
 
 **Whoever touches `crates/deelpe-winagent` or `crates/deelpe-sensors/src/windows`
-runs `cargo win`.** Eleven of the workstation agent's thirteen modules carry
-Windows-only code, and two of them (`rights`, `service`) do not exist off
-Windows at all; `cargo check` and `cargo test` on a development machine
+runs `cargo win`.** Fourteen of the Windows agent's sixteen modules carry
+Windows-only code, and three of them (`quarantine`, `rights`, `service`) do not
+exist off Windows at all; `cargo check` and `cargo test` on a development machine
 therefore never type-check the bulk of it. Without the target build, any
 change there is blind.
 
-**The same for `crates/deelpe-sensors/src/linux`: run `cargo linux`.** Both
+**The same for `crates/deelpe-sensors/src/linux`: run `cargo linux`.** All its
 modules are `cfg(target_os = "linux")`, so a Mac build does not read them
 either (`rustup target add x86_64-unknown-linux-gnu`, no linker needed).
 
@@ -238,7 +242,7 @@ Desktop's VM kernel has no `nft_socket` and no `INET_DIAG_DESTROY`
 ```bash
 orb create debian:bookworm dlp-cage-test
 orb run -m dlp-cage-test -u root bash -c '
-  apt-get update -qq && apt-get install -y -qq curl build-essential pkg-config libssl-dev nftables iproute2
+  apt-get update -qq && apt-get install -y -qq curl build-essential pkg-config libssl-dev libsqlite3-dev nftables iproute2
   curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
   cd '"$PWD"' && CARGO_TARGET_DIR=/root/target ~/.cargo/bin/cargo test -p deelpe-sensors cage -- --include-ignored --test-threads=1'
 ```
@@ -291,11 +295,15 @@ Work happens on `dev`; `main` carries what has been released. A pull request
 from `dev` to `main` merges it, and `main` takes nothing else.
 
 `.github/workflows/ci.yml` runs on every push and pull request to either
-branch, in three jobs: the workspace (`cargo fmt --check`, `cargo clippy`
+branch, in four jobs: the workspace (`cargo fmt --check`, `cargo clippy`
 with `-D warnings`, and `cargo test` against a Postgres service container),
 the Windows agent (`cargo clippy` with `-D warnings` on the same target
-triple as `cargo win`), and `apps/web` (`npm test`, `tsc --noEmit`,
+triple as `cargo win`), the quarantine test on a real Windows runner (NTFS
+handles and access lists), and `apps/web` (`npm test`, `tsc --noEmit`,
 `npm run build`).
+
+`.github/workflows/server-image.yml` builds the server image for amd64 and
+arm64 and pushes it to `ghcr.io` when a release is published.
 
 CI uses the current stable Rust, so a new release can bring a new clippy
 lint that a development machine one version behind does not show yet.

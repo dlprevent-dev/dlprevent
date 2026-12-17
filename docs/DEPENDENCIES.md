@@ -4,11 +4,11 @@ Every package this project pulls in directly, grouped by the artifact that
 ships it. Purpose: before updating an app, see which packages that update
 touches.
 
-Snapshot: 2026-09-11, workspace version 0.1.3. Declared = the range in the
+Snapshot: 2026-12-17, workspace version 0.3.3. Declared = the range in the
 manifest, Resolved = what `Cargo.lock` / `package-lock.json` currently pin.
 Regenerate with the commands at the bottom.
 
-Transitive packages are not listed: 384 crates in `Cargo.lock`, 85 entries in
+Transitive packages are not listed: 389 crates in `Cargo.lock`, 85 entries in
 `apps/web/package-lock.json`.
 
 ## Artifacts
@@ -44,9 +44,12 @@ Rust toolchain: `stable` (`rust-toolchain.toml`), MSRV `1.90`, edition 2021.
 
 ## deelpe-core (library — feeds all three agents and the server)
 
-Workspace: anyhow, serde, serde_json, thiserror, chrono, tracing.
+Workspace: anyhow, serde, serde_json, thiserror, chrono, tracing. Plus
+`unicode-normalization` 0.1 (0.1.25).
 
-Behind the `net` feature (agents only; the server does not enable it):
+Behind the `net` feature (agents only; the server does not enable it). `ring`
+and `sha2` sit in the smaller `signing` feature (release signatures), which
+`net` includes and the server enables by itself:
 
 | Package | Declared | Resolved | Features |
 |---|---|---|---|
@@ -54,6 +57,7 @@ Behind the `net` feature (agents only; the server does not enable it):
 | rcgen | 0.14 | 0.14.10 | ring, pem (no default) |
 | rustls-pemfile | 2 | 2.2.0 | |
 | sha2 | 0.11.0 | 0.11.0 | |
+| ring | 0.17 | 0.17.14 | |
 | x509-parser | 0.18 | 0.18.1 | |
 | time | 0.3 | 0.3.55 | |
 | tracing-subscriber | 0.3 | 0.3.23 | |
@@ -65,13 +69,16 @@ Workspace: anyhow, serde_json, tokio, tracing, chrono. Plus `deelpe-core`.
 | Package | Declared | Resolved | Target |
 |---|---|---|---|
 | async-trait | 0.1 | 0.1.92 | all |
-| libc | 0.2 | 0.2.180 | `cfg(target_os = "linux")` |
+| libc | 0.2 | 0.2.189 | `cfg(target_os = "linux")` |
 | sha2 | 0.11 | 0.11.0 | `cfg(target_os = "linux")` |
+| rusqlite | 0.39 | 0.39.0 | `cfg(target_os = "linux")` |
 | windows | 0.62.2 | 0.62.2 | `cfg(windows)` |
 
-`libc` covers three syscalls (`fanotify_init`, `fanotify_mark`, `fstat`);
+`libc` covers the raw syscalls around fanotify (`fanotify_init`,
+`fanotify_mark`, `open_by_handle_at`, `fstat`, `fstatfs` and the like);
 `sha2` gives a Linux process its identity, since there is no signature the
-kernel would vouch for.
+kernel would vouch for; `rusqlite` reads the Hermes sessions (`state.db`) and
+links the system SQLite, so building needs `libsqlite3-dev`.
 
 `windows` features here: Win32_Foundation, Win32_System_Diagnostics_Etw,
 Win32_System_Diagnostics_ToolHelp, Win32_System_Time, Win32_System_Threading,
@@ -90,7 +97,7 @@ chrono. Plus `deelpe-core` (feature `net`) and `deelpe-sensors`.
 | comfy-table | 7 | 7.2.2 | terminal tables |
 | libc | 0.2 | 0.2.189 | |
 | sha2 | 0.11.0 | 0.11.0 | |
-| tempfile | 3 | — | dev-dependency only |
+| tempfile | 3 | 3.27.0 | dev-dependency only |
 
 ## deelpe-winagent (Windows service)
 
@@ -121,7 +128,7 @@ Build toolchain: mingw-w64 plus the `x86_64-pc-windows-gnu` rustup target.
 ## deelpe-server (central server)
 
 Workspace: anyhow, serde, serde_json, tokio, tracing, tracing-subscriber,
-chrono. Plus `deelpe-core` (without `net`).
+chrono. Plus `deelpe-core` (feature `signing`, without `net`).
 
 | Package | Declared | Resolved | What it carries |
 |---|---|---|---|
@@ -144,7 +151,8 @@ chrono. Plus `deelpe-core` (without `net`).
 | sha2 | 0.11 | 0.11.0 | |
 | qrcode | 0.14 | 0.14.1 | svg, no default |
 | webauthn-rs | 0.5 | 0.5.5 | passkeys — **links OpenSSL dynamically** |
-| reqwest | 0.13 | 0.13.4 | AbuseIPDB (rustls-no-provider, json) |
+| reqwest | 0.13 | 0.13.4 | AbuseIPDB, single sign-on, release check, assistant (rustls-no-provider, json, form) |
+| base64 | 0.22 | 0.22.1 | single sign-on (ID token, PKCE), release signature sent to the agents |
 | lettre | 0.11 | 0.11.23 | SMTP (smtp-transport, builder, tokio1, tokio1-rustls-tls, hostname) |
 | rust-embed | 8 | 8.12.0 | serves the built dashboard |
 | mime_guess | 2 | 2.0.5 | |
@@ -181,8 +189,9 @@ No runtime dependencies. Tests run on the Node built-in test runner
 ## DeelpeBar (macOS menu bar app)
 
 `Package.swift`, swift-tools-version 5.9, platform macOS 14+. **No external
-packages** — targets `DeelpeProtocol` and `DeelpeBar` only, plus the test
-target. Updating it means updating Swift/Xcode, nothing else.
+packages** — targets `DeelpeProtocol`, `DeelpeBar`, `DeelpeFilter` and
+`DeelpeCageRelay` only, plus the test target. Updating it means updating
+Swift/Xcode, nothing else.
 
 ## System and runtime packages
 
@@ -194,7 +203,8 @@ target. Updating it means updating Swift/Xcode, nothing else.
 | | `ca-certificates`, `libssl3t64` | from trixie | libssl for webauthn-rs |
 | `docker-compose.yml` | `postgres` | 18 | the server needs 18 or newer |
 | `.deb` server (`[package.metadata.deb]`) | `$auto`, `adduser` | | `$auto` resolves libssl3 |
-| `.deb` agent (`[package.metadata.deb]`) | `$auto`, `iproute2` | | `ss` for the network sensor; `$auto` does not find it, it is not a library |
+| `.deb` agent (`[package.metadata.deb]`) | `$auto`, `iproute2`, `nftables` | | `ss` for the network sensor, `nft` for the network cage; `$auto` does not find them, they are not libraries. It does resolve `libsqlite3-0` |
+| `.rpm` agent (`packaging/deelpe.spec`) | `iproute`, `nftables`, `sqlite-libs` | | the same three on EL9 |
 | Windows cross build | mingw-w64 | brew | plus rustup target `x86_64-pc-windows-gnu` |
 | Linux check on the Mac | — | | rustup target `x86_64-unknown-linux-gnu`, `cargo linux`; the tests need a real kernel, see DEVELOPMENT.md |
 
@@ -205,12 +215,13 @@ target. Updating it means updating Swift/Xcode, nothing else.
 | anyhow, serde_json, tokio, tracing, chrono | ✅ | ✅ | ✅ |
 | serde | ✅ | ✅ | ✅ |
 | tracing-subscriber | ✅ | ✅ (via core/net) | ✅ |
-| thiserror (via deelpe-core) | ✅ | ✅ | ✅ |
+| thiserror, unicode-normalization (via deelpe-core) | ✅ | ✅ | ✅ |
 | clap | ✅ | ✅ | ✅ |
 | sha2 | ✅ | ✅ | ✅ |
-| reqwest, rcgen, rustls-pemfile, x509-parser, time | ✅ (core/net) | ✅ (core/net) | ✅ (direct) |
+| reqwest, rcgen, rustls-pemfile, ring, x509-parser, time | ✅ (core/net) | ✅ (core/net) | ✅ (direct) |
 | async-trait (via deelpe-sensors) | ✅ | ✅ | — |
 | libc | ✅ | — | — |
+| rusqlite (via deelpe-sensors) | ✅ (Linux) | — | — |
 | windows | — | ✅ | — |
 
 So: a `tokio` or `serde` bump means rebuilding and re-testing all three

@@ -1,8 +1,8 @@
 # Operations: install, roll out, uninstall, move
 
 What this covers: how much machine the whole thing takes, setting up the
-central server on a production Linux box, connecting the agents on macOS and
-Windows, rolling them out to many machines at once, removing everything
+central server on a production Linux box, connecting the agents on macOS,
+Windows and Linux, rolling them out to many machines at once, removing everything
 cleanly again, and what to do when the central server changes address.
 
 What the tool detects and how, is in the [README](../README.md); dashboard,
@@ -15,6 +15,7 @@ rules and syslog are in [docs/SERVER.md](SERVER.md).
 | Central server | `deelpe-server` + Postgres 18+ | systemd or Docker, Linux | inbound 8443 (dashboard), 8444 (agents), 514 (syslog) |
 | Mac workstation | `DLPrevent.app` + `deelpe` service | LaunchDaemon (root) | outbound to 8444 only |
 | Windows workstation / file server | `deelpe-winagent.exe` | Windows service | outbound to 8444 only |
+| Linux machine | `deelpe` (`.deb` or RPM) | systemd service (root) | outbound to 8444 only |
 
 Agents always open the connection themselves. The central server never calls
 an agent; it needs no route into the client network.
@@ -25,8 +26,8 @@ Where the data lives — this is also the checklist for uninstalling:
 |---|---|
 | Central server | `DEELPE_DATA_DIR` (default `/var/lib/deelpe-server`: `ca.pem`, `ca.key`, `server.pem`, `server.key`, `agents/` with the installers the enrollment command hands out), Postgres database `deelpe`, `/etc/deelpe-server/env` |
 | Mac | `/usr/local/bin/deelpe`, `/Library/LaunchDaemons/ch.deelpe.daemon.plist`, `~/Library/LaunchAgents/ch.deelpe.bar.plist`, `/etc/deelpe/` (`config.json`, `central.json`), `/var/lib/deelpe/` (warnings, state, learning phase, `agent.log`), `/var/log/deelpe.log`, `/var/run/deelpe.sock`, `/Applications/DLPrevent.app` |
-| Linux | `/usr/bin/deelpe`, `/lib/systemd/system/deelpe.service`, `/etc/deelpe/` (`config.json`, `central.json`), `/var/lib/deelpe/` (warnings, state, learning phase, `agent.log`), `/var/run/deelpe.sock` |
-| Windows | the EXE (recommended `C:\Program Files\deelpe\`), service `deelpe-winagent`, `C:\ProgramData\deelpe\` (`central.json`, `state.json`, `agent.log`, `agent.log.1`), registry key `HKLM\SOFTWARE\Policies\Mozilla\Firefox\ContentAnalysis` |
+| Linux | `/usr/bin/deelpe`, `/lib/systemd/system/deelpe.service`, `/etc/deelpe/` (`config.json`, `central.json`), `/var/lib/deelpe/` (warnings, state, learning phase, `agent.log`, `quarantine/` with retained copies), `/var/run/deelpe.sock` |
+| Windows | the EXE (recommended `C:\Program Files\deelpe\`), service `deelpe-winagent`, `C:\ProgramData\deelpe\` (`central.json`, `state.json`, `agent.log`, `agent.log.1`, `quarantine\` with retained copies), registry key `HKLM\SOFTWARE\Policies\Mozilla\Firefox\ContentAnalysis`, connector and enrollment token values under `HKLM\SOFTWARE\Policies\Google\Chrome` and `HKLM\SOFTWARE\Policies\Microsoft\Edge` |
 
 ---
 
@@ -92,7 +93,7 @@ the Compose plugin.
 These names go into the server certificate (`DEELPE_SERVER_NAMES`), and
 agents connect under exactly one of them. **Use a DNS name, not an IP**
 (`dlp.company.local`). A DNS name can be repointed later; an IP baked into
-the certificate and into every agent configuration cannot — see chapter 5.
+the certificate and into every agent configuration cannot — see chapter 6.
 
 Every name and address under which browsers *or* agents reach the server
 belongs in the list, comma-separated. More does no harm.
@@ -108,9 +109,9 @@ git clone <repo> /opt/dlp && cd /opt/dlp
 cp packaging/deelpe-server.env.example .env
 ```
 
-For Compose, three lines in `.env` are enough — the rest of the template
-applies to option B and is ignored here (Compose sets the database URL
-itself):
+For Compose, three lines in `.env` are enough — the other active lines of the
+template apply to option B and are ignored here (Compose sets the database
+URL itself):
 
 ```
 POSTGRES_PASSWORD=<long random password>
@@ -171,7 +172,7 @@ sudo journalctl -u deelpe-server | grep -i password    # initial password for 'a
 
 1. Open the dashboard at `https://<server>:8443`, sign in as `admin` with the
    password from the log, and change it immediately under **Users →
-   Password**. Create further users there (role *Admin* or *Read only*).
+   Password**. Create further users there (role *Administrator* or *Read only*).
 2. **Make the CA known to the browser**, otherwise it warns on every visit.
    Fetch the CA and check the fingerprint against the dashboard (Agents →
    Enroll agent):
@@ -187,7 +188,7 @@ sudo journalctl -u deelpe-server | grep -i password    # initial password for 'a
 3. **Upload the agent installers** under Agents → Enroll agent (the dialog
    offers it when nothing is stored yet). From then on the enrollment command
    fetches the program onto the device itself, instead of somebody carrying
-   the file around. See chapter 4.
+   the file around. See chapter 5.
 4. Firewall: 8443 to the administration networks, 8444 to the agent networks,
    514 **internal only**. Syslog is unauthenticated and the sender address
    can be forged. Which networks those are is a segmentation decision, and it
@@ -308,7 +309,7 @@ sudo apt install ./deelpe-server_<new>.deb && sudo systemctl restart deelpe-serv
 **Prebuilt Docker image.** Use the Compose file that supports
 `DEELPE_SERVER_IMAGE`. Set it in `.env` to
 `ghcr.io/dlprevent-dev/dlprevent:latest` or pin a published tag such as
-`ghcr.io/dlprevent-dev/dlprevent:v0.3.2`. Change a pinned tag for each
+`ghcr.io/dlprevent-dev/dlprevent:v0.3.3`. Change a pinned tag for each
 upgrade. Private packages require a registry login with read access.
 
 ```bash
@@ -346,7 +347,7 @@ docker compose restart server && docker compose logs server | grep -i password
 
 ### Uninstalling the central server
 
-**Disconnect the agents first** (chapters 2 and 3), otherwise they run into
+**Disconnect the agents first** (chapters 2 to 4), otherwise they run into
 the void: the Mac service keeps the last distributed folders and strict
 folders in its local configuration and goes on blocking, with nobody left who
 could switch the rule off.
@@ -379,10 +380,10 @@ rm -rf /opt/dlp                                # clone with .env — nothing of 
 Nothing left over — all four must come back empty:
 
 ```bash
-docker ps -a --filter name=deelpe             # no container
+docker ps -a --filter name=dlp-               # no container
 docker volume ls | grep dlp_                  # dlp_db and dlp_server gone
 sudo -u postgres psql -lqt | grep deelpe      # no database (option B)
-ss -lntp | grep -E ':(8443|8444|514)'         # nothing listening any more
+ss -lntup | grep -E ':(8443|8444|514)'        # nothing listening any more
 ```
 
 A `.deb` install leaves nothing beyond those paths: no logrotate snippet, no
@@ -397,7 +398,7 @@ now).
 ### Installing
 
 Requirements for building: Xcode Command Line Tools, Rust (see
-`rust-toolchain.toml`).
+`rust-toolchain.toml`). The app runs on macOS 14 or newer.
 
 ```bash
 apps/macos/DeelpeBar/build.sh
@@ -482,7 +483,9 @@ as an administrator: **Agents → the macOS row → Upload/Replace**. As long as
 nothing is stored for macOS the row is hidden; then the dialog under
 **Agents → Enroll agent → macOS** offers "Upload it now". The server checks
 the `PK` header and keeps the file as `DLPrevent.zip`; the local file name
-does not matter.
+does not matter. With a signing key set or compiled in — the Docker image
+carries the DLPrevent key — it also wants the matching `.sig`, picked in the
+same file dialog; see [Where the program comes from](#where-the-program-comes-from).
 
 What the zip has to look like is decided by the enrollment command: it
 unpacks it with `unzip -d /Applications`, so `DLPrevent.app` has to be the
@@ -503,7 +506,7 @@ In the app (lock icon in the menu bar):
    comes after this step, never before: until here the program sits inside
    the app bundle, and `sudo deelpe central enroll` answers `command not
    found`.
-2. Red bar "Full Disk Access missing": **Open System Settings**, add
+2. Red bar "The service lacks “Full Disk Access”": **Open System Settings**, add
    `/usr/local/bin/deelpe` there with `+` and ⌘⇧G, then **Restart service…**
    back in the app. Without it the service sees no file access
    (`ES_NEW_CLIENT_RESULT_ERR_NOT_PERMITTED`).
@@ -544,14 +547,14 @@ gets a line.
 
 In the dashboard: **Agents → Enroll agent**, give it a label, **Device:
 macOS**, create the token. The command shown contains address, token and CA
-fingerprint — and a download link for the app bundle if one has been
-uploaded.
+fingerprint. If an app bundle has been uploaded, there are two commands: the
+first downloads and opens the app, the second enrolls.
 
 > The address in the command is the name **you used to reach the dashboard**.
 > Open the dashboard under the name the agents will use — otherwise correct
 > the address in the command by hand; the fingerprint stays the same.
 
-In DLPrevent under gear → **Central server** paste the command and click
+In DLPrevent under gear → **Central server** paste the enrollment command and click
 **Connect…**, or on the command line:
 
 ```bash
@@ -559,7 +562,8 @@ sudo deelpe central enroll https://dlp.company.local:8444 <token> --ca-sha256 <f
 deelpe central status
 ```
 
-A token enrolls any number of devices until you revoke it in the token list —
+A token enrolls any number of devices until it expires (**Valid for**, 24 hours
+unless you change it) or you revoke it in the token list —
 unless you set **Devices**, then it stops at that count. From then on the service reports
 every 30 seconds and picks up the absolute rule paths from the central
 server.
@@ -600,7 +604,7 @@ next round — as long as it is still running. Switch it off beforehand and you
 have to take the remains out of `/etc/deelpe/config.json` by hand.
 
 ```bash
-sudo deelpe central remove          # credentials and reporting state gone
+sudo deelpe central remove          # credentials gone, the service releases the rest
 sleep 70
 sudo deelpe watch list              # only locally protected folders left
 sudo deelpe watch remove /path      # per folder, if anything remains
@@ -668,7 +672,7 @@ cargo win-build
 # → target/x86_64-pc-windows-gnu/release/deelpe-winagent.exe
 ```
 
-Eleven of the agent's thirteen modules carry `cfg(windows)` code, so a plain
+Fourteen of the agent's sixteen modules carry `cfg(windows)` code, so a plain
 `cargo check` on a Mac or Linux box never type-checks the bulk of it. After
 touching `crates/deelpe-winagent` or `crates/deelpe-sensors/src/windows`,
 run the target build:
@@ -705,7 +709,7 @@ Both `file` **and** `net` lines must appear. If one kind is missing, the
 output names the place in the code that holds the keywords.
 
 Enroll and install as a service (the command is shown in the dashboard under
-Agents → Enroll agent → **Device: Windows workstation** or **Windows file
+Agents → Enroll agent → **Device: Windows** → **Role: Workstation** or **File
 server**):
 
 ```powershell
@@ -744,18 +748,24 @@ security event log with their fields, so you can tell whether events arrive
 at all. `shares` lists the server's shares as the dashboard would show them.
 
 **Rule paths must be complete.** A workstation cannot resolve `GL`; there the
-rule needs `\\srv01\GL` or `G:\GL`. Skipped rules are reported by the agent
-in the dashboard, with the reason.
+rule needs `\\srv01\GL`, not a mapped letter such as `G:\GL`. For the shares
+of an enrolled Windows file server the central server fills the path in. A name
+that matches none of them protects nothing on the workstation, and nothing
+warns about it (see [SERVER.md](SERVER.md#windows-workstation-endpoint-agent)).
 
-**The browser upload is blocked in Firefox only** (workstation role).
+**The browser upload is blocked in Firefox straight away, in Chrome and Edge
+only once the browser is cloud-managed** (workstation role).
 `service install` also writes the content-analysis policy under
 `HKLM\SOFTWARE\Policies\Mozilla\Firefox\ContentAnalysis`, which is what makes
 Firefox ask the agent before an upload and wait for the verdict — the only
 mechanism that acts before the bytes move. **Firefox reads the policy at
-start-up, so restart it once after the install.** Chrome and Edge are not
-covered: Chrome needs its own policy keys, which the agent does not write
-yet, and Edge only accepts DLP connectors from partners onboarded by
-Microsoft. An upload out of a strict folder in Chrome or Edge is reported
+start-up, so restart it once after the install.** `service install` writes the
+connector policy for Chrome and Edge too, but they ignore it until the browser
+carries an enrollment token: enter it under **Settings → Interfaces** (*Chrome
+enrollment token*, *Edge enrollment token*) and the agent writes it to the
+registry with its next configuration. A service account without write access
+to those registry keys cannot do that and says so in `agent.log`. Without the
+token an upload out of a strict folder in Chrome or Edge is reported
 afterwards, not blocked — see the connector section in
 [SERVER.md](SERVER.md).
 
@@ -845,32 +855,12 @@ icacls $exe /reset
 ```
 
 **`icacls $exe /reset` is not optional on a machine whose service runs under
-a dedicated account** (file server, domain controller — see chapter 4). A file
+a dedicated account** (file server, domain controller — see chapter 5). A file
 copied out of `C:\temp` brings that folder's access list with it, the service
 account is not on it, and the service then does not start — with no error, no
 entry in `agent.log`, nothing but a service that stays stopped. `/reset` puts
 the inherited rights of `C:\Program Files\deelpe` back. Under LocalSystem it
 costs nothing, so it stays in the block either way.
-
-## Processes without alerts
-
-Dashboard → **Settings → Detection → Allowed processes**: one program name
-per line, `#` starts a comment.
-
-```
-# backup and sync clients: they read the share by design
-onedrive.exe
-backup-agent.exe
-```
-
-The list goes to every agent with its next report — nothing to edit on the
-machine, no restart. Matching is by program name, case-insensitive.
-
-Those processes produce no learning-phase, `new` or `deviation` alert. A
-**strict folder still applies**: a forbidden destination stays a `denied`
-alert and the intervention still happens. The list only removes the noise of
-a process you already know — which is also why a piece of malware calling
-itself `teams.exe` gets past the list but not past a strict folder.
 
 Enrollment and state live in `C:\ProgramData\deelpe` and stay. Only if the
 service path changes: `service uninstall`, then `service install`.
@@ -883,25 +873,36 @@ Again from any directory except the install folder itself:
 $exe = "C:\Program Files\deelpe\deelpe-winagent.exe"
 Stop-Service deelpe-winagent
 & $exe service uninstall
-Remove-Item -Recurse -Force C:\ProgramData\deelpe      # credentials, state, log
+Remove-Item -Recurse -Force C:\ProgramData\deelpe      # credentials, state, log, quarantined copies
 Remove-Item -Recurse -Force "C:\Program Files\deelpe"
 ```
+
+Restore what is still needed from **Monitoring → Quarantine** first: the vault
+goes with that folder.
 
 `Remove-Item` on the program folder fails with "access denied" as long as the
 service still exists — then `service uninstall` did not run. Check with
 `Get-Service deelpe-winagent`.
 
 If the program was deleted before `service uninstall` ran, the binary that
-cleans up is gone and two remnants stay behind. Remove them by hand:
+cleans up is gone and three remnants stay behind. Remove them by hand:
 
 ```powershell
 sc.exe delete deelpe-winagent
 Remove-Item -Recurse -Force 'HKLM:\SOFTWARE\Policies\Mozilla\Firefox\ContentAnalysis'
+foreach ($k in 'Google\Chrome', 'Microsoft\Edge') {
+  foreach ($v in 'OnFileAttachedEnterpriseConnector', 'OnBulkDataEntryEnterpriseConnector', 'OnPrintEnterpriseConnector',
+                 'CloudManagementEnrollmentToken', 'EdgeManagementEnrollmentToken') {
+    Remove-ItemProperty "HKLM:\SOFTWARE\Policies\$k" -Name $v -ErrorAction SilentlyContinue
+  }
+}
 ```
 
 The second one is the Firefox content-analysis policy. Left in place, Firefox
 keeps asking an agent that no longer answers and waits for the timeout on
-every upload — restart it once after removing the key.
+every upload — restart it once after removing the key. The third is the same
+policy for Chrome and Edge, with their enrollment tokens; those keys are
+shared with the browser's other policies, so only the values go.
 
 Nothing left over — all four must answer this way:
 
@@ -959,6 +960,26 @@ other auditing builds on them.
 
 Remove the SACL itself through folder properties → Security → Advanced →
 Auditing (entry "Everyone", Read).
+
+## Processes without alerts
+
+Dashboard → **Settings → Detection → Allowed processes**: one program name
+per line, `#` starts a comment.
+
+```
+# backup and sync clients: they read the share by design
+onedrive.exe
+backup-agent.exe
+```
+
+The list goes to every agent with its next report — nothing to edit on the
+machine, no restart. Matching is by program name, case-insensitive.
+
+Those processes produce no learning-phase, `new` or `deviation` alert. A
+**strict folder still applies**: a forbidden destination stays a `denied`
+alert and the intervention still happens. The list only removes the noise of
+a process you already know — which is also why a piece of malware calling
+itself `teams.exe` gets past the list but not past a strict folder.
 
 ---
 
@@ -1021,7 +1042,7 @@ script spells the architecture out every time.
 # directory, a plain deelpe_*.deb takes whichever comes first.
 sudo apt install ./deelpe_*_amd64.deb            # Debian/Ubuntu, pulls iproute2
 systemctl is-active deelpe                       # → active
-deelpe status                                    # → both sensors green
+deelpe status                                    # → fanotify and procnet green
 ```
 
 **The package enables and starts the service itself.** If `is-active` says
@@ -1068,9 +1089,6 @@ sudo install -m 644 packaging/deelpe.service /etc/systemd/system/
 sudo sed -i 's#/usr/bin/deelpe#/usr/local/bin/deelpe#' /etc/systemd/system/deelpe.service
 sudo systemctl daemon-reload && sudo systemctl enable --now deelpe
 ```
-
-The package does not start the service: without a folder or an enrollment
-the agent watches nothing, and a service running for nothing hides that.
 
 ### Connecting to the central server
 
@@ -1152,9 +1170,9 @@ broken agent:
   through, the socket is gone before the sensor looks, and nothing is
   reported. That is the polling ceiling, and the Mac has it too.
 
-One process has to do both the reading and the sending, as `nc` does here.
-`cat file | nc …` does not work: the reader and the sender are siblings, and
-the correlator follows a process and its children, not its brothers.
+One process does both the reading and the sending here. `cat file | nc …`
+counts as well, as long as both hang off the same shell: the alert then names
+the sender and, under *How*, the reader.
 
 ### What Linux sees and what it does not
 
@@ -1181,7 +1199,7 @@ replaces a program makes it a **new** identity: its traffic is reported as
 its job — a changed binary is a different program — but expect a burst of
 `new` alerts after a large update round, and do not confirm them blindly.
 
-Whether a share was covered is not a guess: the first log line after every
+Whether a share was covered is not a guess: a log line after every
 start names the filesystems that took a mark (`journalctl -u deelpe`). A
 protected folder on a filesystem missing from that list is not watched.
 
@@ -1312,8 +1330,8 @@ on. Connections that were already open are rejected at their next packet.
 Needs cgroup v2 (every current distribution), `nft` (package `nftables`, a
 dependency of the `.deb`) and a kernel with `nft_socket` (Debian, Ubuntu and
 RHEL carry it; Docker Desktop's VM kernel does not). If any is missing,
-`deelpe status` and the dashboard show *network cage* red and the rule only
-reports. `nft list table inet deelpe_cage` shows what is caged right now.
+the rule only reports, and the dashboard shows *network cage* red from the
+first cage that fails (`deelpe status` does not list it). `nft list table inet deelpe_cage` shows what is caged right now.
 The table is removed when the service stops, crashes included
 (`ExecStopPost`).
 
@@ -1352,6 +1370,8 @@ This service reads that file (sensor *llm guard*) and makes each finding an
 alert from `dlprevent-guard`: a finding in flag mode is `new`, a request the
 guard refused is `denied`. Repeats of the same rules count up in one row for
 10 minutes. Nothing to configure here; without the guard the sensor idles.
+The guard's profiles and text rules can come from the dashboard (**Guard**):
+[HERMES.md](HERMES.md#profiles-from-the-dashboard).
 
 ### Guarded folders
 
@@ -1457,8 +1477,9 @@ Three things to keep in mind:
   list** once the rollout is done —
   agents already enrolled are not affected. Every enrollment is in the audit
   log with the token's label and the device's IP.
-- **Enroll only once per machine.** Every run of the enrollment command uses
-  up one enrollment and creates one more agent. A startup script that runs at
+- **Enroll only once per machine.** On Windows every run of the enrollment
+  command uses up one enrollment and creates one more agent (`deelpe central
+  enroll` on macOS and Linux refuses a second run). A startup script that runs at
   every boot has to check first — on Windows the enrollment lives in
   `C:\ProgramData\deelpe\central.json`:
 
@@ -1655,8 +1676,8 @@ sc.exe qfailure deelpe-winagent
 
 Three routes into the central server's store, and all of them end there — from
 there it reaches the devices by the routes below. Which one fits depends on a
-single question: **who compiles**. Windows and macOS, that is: the Linux
-`.deb` is not kept here and takes your own channel, see section 4.
+single question: **who compiles**. Windows, macOS and the bare Linux program,
+that is: the Linux `.deb` is not kept here and takes your own channel, see section 4.
 
 | Who builds | Route | Effort per version |
 |---|---|---|
@@ -1673,11 +1694,11 @@ build server. Compiling happens where the compiler is; the central server only
 distributes.
 
 - **Built yourself, from the cloned repository:** `scripts/publish-agent.sh`
-  builds the agent and puts it straight into the store of your own central
+  builds the Windows agent and puts it straight into the store of your own central
   server — on the build machine itself, or with `DEELPE_SSH=user@host` on the
   server over there. The route for everyone who stays current with `git pull`
   — see [DEVELOPMENT.md](DEVELOPMENT.md).
-- **Upload** under *Agents → agent program*. Without a signing key nothing
+- **Upload** under *Agents → Agent programs*. Without a signing key nothing
   else is needed. Once a public signing key is set (*Settings → Interfaces*,
   or compiled in), pick the program **together with its `.sig`** — the server
   refuses an upload that key did not sign, so an administrator login alone
@@ -1797,7 +1818,7 @@ separation that makes the signature worth anything is gone. Without a key
 stored, the central server fetches nothing, and it says so.
 
 An enrolled agent can also fetch a new program by itself. Upload the EXE
-under **Agents → agent program** and check the checksum shown there. From
+under **Agents → Agent programs** and check the checksum shown there. From
 then on there are two ways to send it out:
 
 - **One agent — the `Update` button** in its row in the agent list. It
@@ -1851,7 +1872,8 @@ Package the EXE with the install script above as a Win32 app
 - **Install command:** `powershell.exe -ExecutionPolicy Bypass -File deelpe-install.ps1`
 - **Uninstall command:** `"C:\Program Files\deelpe\deelpe-winagent.exe" service stop; ... service uninstall`
 - **Detection rule:** file `C:\Program Files\deelpe\deelpe-winagent.exe`
-  exists — or better, check its version so an update is detected.
+  exists — or better, a script that checks the output of `--version`, so an
+  update is detected (the EXE carries no file version).
 - **Context:** system, not user.
 
 ### Windows via Ansible
@@ -1892,7 +1914,7 @@ Package the EXE with the install script above as a Win32 app
 ```
 
 Enrollment stays out of the playbook on purpose — a token in a playbook is a
-token in version control, and it only works once anyway.
+token in version control.
 
 Check afterwards, across all machines:
 
@@ -1978,7 +2000,7 @@ the same: it costs nothing when the package already did, and it is what makes
 the copy-the-binary route work as well.
 
 Enrollment stays out of the playbook for the same reason as on Windows: a
-token in a playbook is a token in version control, and it only works once.
+token in a playbook is a token in version control.
 
 Check afterwards, across all machines:
 
@@ -2004,7 +2026,7 @@ What to look for in that output is below, under "After the rollout".
 - Sensor `network cage` green. Red means the agent could not install its
   network filters for a program that had just read from a strict folder: the
   cage stays **open**, so that upload is no longer stopped. Reporting and
-  deleting the copy are unaffected. See
+  the copy action are unaffected. See
   [TROUBLESHOOTING.md → Windows](TROUBLESHOOTING.md#windows).
 - Run `trace --seconds 30` on one machine per Windows version, once.
 - Linux: `systemctl is-active deelpe` on every host — an agent that never
@@ -2015,7 +2037,8 @@ What to look for in that output is below, under "After the rollout".
   filesystem missing from that line is not being watched.
 - **After `learn_days` (7 by default): finish the learning phase.** It does
   not end by itself. Until it is finished an endpoint keeps unknown traffic
-  silent and reports only strict folders and the hard limit. Dashboard →
+  silent and reports only strict folders, files that land in a protected
+  folder and programs it cannot identify. Dashboard →
   Agents → **Finish learning** (per agent, or the button at the top for all
   of them); the expanded row says how long an agent has been waiting for
   review. File servers are not affected — their baseline ends by itself.
@@ -2029,7 +2052,7 @@ Three things hang off the address, and you only have to touch the first two:
 | What | Depends on it | Must be changed |
 |---|---|---|
 | Server certificate | `DEELPE_SERVER_NAMES` — the name from the agent URL must be in it, otherwise the TLS handshake fails | **yes** |
-| Agent configuration | `url` in `central.json` on every device | **yes** |
+| Agent configuration | `url` in `central.json` on every device, and in `bootstrap.json` on the image of a non-persistent pool | **yes** |
 | CA and agent certificates | do **not** depend on the address | no |
 
 That is why moving is not a re-enrollment: as long as `DEELPE_DATA_DIR`
@@ -2073,6 +2096,15 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/ch.deelpe.daemon.plist
 deelpe central status
 ```
 
+*Linux:*
+
+```bash
+sudo systemctl stop deelpe
+sudo sed -i 's#https://old:8444#https://new:8444#' /etc/deelpe/central.json
+sudo systemctl start deelpe
+deelpe central status
+```
+
 *Windows (as administrator):*
 
 ```powershell
@@ -2084,9 +2116,9 @@ Stop-Service deelpe-winagent
 & $exe status
 ```
 
-In both cases the new address then shows up in `status`, and "Last seen" in
+In every case the new address then shows up in `status`, and "Last report" in
 the dashboard jumps within a minute. With many machines this is one line in
-the Ansible playbook or the startup script from chapter 4.
+the Ansible playbook or the startup script from chapter 5.
 
 **4. Verify, then drop the old address.** Only once no device in the agent
 list is stale, remove the old name from `DEELPE_SERVER_NAMES`. The
@@ -2116,6 +2148,6 @@ address — that does not change when the server moves, so the source stays.
 |---|---|---|
 | Agent reports "certificate verify failed" / "not reachable" | new name missing from the server certificate | add the name to `DEELPE_SERVER_NAMES`, restart the service |
 | `CA fingerprint does not match` during enrollment | wrong address — or somebody in between | check the address; compare the fingerprint in the dashboard |
-| Agent shows `expired` | no report for over two years; renewal needs a certificate that still works | enroll again with a fresh token, then revoke + delete the old entry |
+| Agent shows `expired` | out of contact for the whole last 30 days of the certificate; renewal needs one that still works | enroll again with a fresh token, then revoke + delete the old entry |
 | All agents fail at once, their certificates are valid | server certificate expired (825 days). It is reissued **at startup**, once fewer than 30 days remain — a server running for years never gets there | restart the service; restarting once a year prevents it |
 | `DEELPE_DATA_DIR` lost, no backup | CA gone | no recovery: new CA, enroll all agents again, delete the old entries |
