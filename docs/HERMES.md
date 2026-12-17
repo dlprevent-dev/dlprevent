@@ -328,10 +328,11 @@ were marked. The mechanism and its limits:
 
 **Do not guard** `~/.hermes` (Hermes reads its own configuration and keys
 there and stops working), `/etc` as a whole (certificates, DNS), or single
-files — only folders can be guarded. Hermes's own keys in `~/.hermes/.env`
-and `auth.json` are therefore protected by the guard's `agent_secret_path` rule
-only, which stops a request only in block mode; `google_token.json` is not
-covered by it.
+files — only folders can be guarded. Hermes's own keys and logins there
+(`.env`, `auth.json`, `google_token.json`, `mcp-tokens/` and the like) are
+therefore protected by the guard's `agent_secret_path` rule only, which stops a
+request only in block mode. A guard older than `dda6050` knows just `.env` and
+`auth.json`: `git pull && docker compose up -d --build`.
 
 ## Hardening Hermes itself
 
