@@ -4,12 +4,40 @@ set -euo pipefail
 [[ $EUID == 0 && ! -e /etc/deelpe/config.json && ! -e /etc/deelpe/central.json ]]
 systemd-detect-virt --vm || mountpoint -q /mnt/lima-cidata
 dir=$(mktemp -d /srv/copy.XXXXXXXX)
-trap 'rm -f /etc/deelpe/config.json; systemctl restart deelpe; rm -rf "$dir"' EXIT
+user=deelpecopy
+cleanup() {
+    ! mountpoint -q "$dir/out" || umount "$dir/out"
+    rm -f /etc/deelpe/config.json
+    systemctl restart deelpe
+    userdel -r "$user" 2>/dev/null || true
+    rm -rf "$dir"
+}
+trap cleanup EXIT
 mkdir "$dir"/{strict,out}
+chmod 755 "$dir" "$dir"/{strict,out}
+useradd -m -K SUB_UID_COUNT=0 -K SUB_GID_COUNT=0 "$user"
+home=$(getent passwd "$user" | cut -d: -f6)
+echo "home on $(findmnt -no FSTYPE -T "$home"), $(stat -c '%U %a' "$home")"
+# A new directory each run: the agent remembers where an earlier copy came from.
+home=$home/${dir##*.}
+runuser -u "$user" -- mkdir -m 775 "$home"
 umask 077
-for action in quarantine delete exempt bind; do
+for action in quarantine delete exempt home-off home-quarantine home-delete bind; do
     exempt='[]'
+    homes=false
     mode=$action
+    out=$dir/out
+    as=()
+    if [[ $action == home-* ]]; then
+        homes=true
+        mode=${action#home-}
+        out=$home
+        as=(runuser -u "$user" --)
+    fi
+    if [[ $action == home-off ]]; then
+        homes=false
+        mode=delete
+    fi
     if [[ $action == exempt ]]; then
         exempt='["/usr/bin/cp"]'
         mode=delete
@@ -18,30 +46,34 @@ for action in quarantine delete exempt bind; do
         mode=delete
         mkdir -p "$dir/strict/sub"
         mount --bind "$dir/strict/sub" "$dir/out"
-        trap 'umount "$dir/out" && rm -rf "$dir"; rm -f /etc/deelpe/config.json; systemctl restart deelpe' EXIT
     fi
     cat > /etc/deelpe/config.json <<JSON
 {"strict":[{"path":"$dir/strict","enforce":true,
- "linux_copy":{"action":"$mode","exempt_processes":$exempt}}],"allow_processes":["cp"]}
+ "linux_copy":{"action":"$mode","exempt_processes":$exempt,"user_dirs":$homes}}],"allow_processes":["cp"]}
 JSON
     src=$dir/strict/$action
-    dst=$dir/out/$action
+    dst=$out/$action
     head -c 1600000 /dev/urandom > "$src"
+    chmod 644 "$src"
     systemctl restart deelpe
     sleep 2
-    cp "$src" "$dst"
+    "${as[@]}" cp "$src" "$dst"
     sleep 2
     alert=$(grep -F "$dst" /var/lib/deelpe/alerts.jsonl | tail -1)
     echo "$alert"
     case $action in
-      quarantine)
+      quarantine | home-quarantine)
         [[ ! -e $dst && $alert == *"copy quarantined"* ]]
         id=$(sed -n 's/.*deelpe restore \([0-9-]*\)).*/\1/p' <<<"$alert")
         deelpe restore "$id"
         cmp "$src" "$dst"
+        [[ $(stat -c %U "$dst") == "$(stat -c %U "$out")" ]]
+        # The label has to be the one a file there gets, or SELinux locks the user out.
+        "${as[@]}" cmp "$src" "$dst"
+        if command -v matchpathcon >/dev/null; then matchpathcon -V "$dst"; fi
         if deelpe restore "$id"; then exit 1; fi ;;
-      delete) [[ ! -e $dst && $alert == *"copy deleted"* ]] ;;
+      delete | home-delete) [[ ! -e $dst && $alert == *"copy deleted"* ]] ;;
       bind) [[ $alert == *"left in place"* ]]; cmp "$src" "$dir/strict/sub/$action" ;;
-      exempt) [[ $alert == *"left in place"* ]]; cmp "$src" "$dst" ;;
+      exempt | home-off) [[ $alert == *"left in place"* ]]; cmp "$src" "$dst" ;;
     esac
 done

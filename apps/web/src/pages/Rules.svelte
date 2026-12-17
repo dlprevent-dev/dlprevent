@@ -75,7 +75,7 @@
     guardEnabled = r?.linux_guard != null;
     guardText = (r?.linux_guard ?? []).join('\n');
     editing.windows_copy = r?.windows_copy ?? (r?.enforce ? 'delete' : 'report');
-    editing.linux_copy = { action: 'report', exempt_processes: [], ...r?.linux_copy };
+    editing.linux_copy = { action: 'report', exempt_processes: [], user_dirs: false, ...r?.linux_copy };
     copyExempt = editing.linux_copy.exempt_processes.join('\n');
     editing.allowed_groups ??= [];
     editing.allow_destinations ??= [];
@@ -138,7 +138,7 @@
     const body = {
       ...rule,
       linux_guard: guardEnabled ? guardProcesses : null,
-      linux_copy: { action: editing.linux_copy?.action ?? 'report', exempt_processes: copyExempt.split('\n').map(p => p.trim()).filter(Boolean) },
+      linux_copy: { action: editing.linux_copy?.action ?? 'report', exempt_processes: copyExempt.split('\n').map(p => p.trim()).filter(Boolean), user_dirs: editing.linux_copy?.user_dirs ?? false },
       allowed_groups: editing.allowed_groups ?? [],
       allow_destinations: allowText.split(/[\n,;]+/).map((d) => d.trim()).filter(Boolean),
     };
@@ -203,7 +203,7 @@
             <td class="num nowrap">{r.hard_max_files} files<div class="cell-2">in {r.window_secs} s</div></td>
             <td>
               {#if r.strict}<span class="badge bad"><Icon name="lock" size={11} /> Strict{r.enforce ? ' + enforce' : ''}</span>{/if}
-              {#if r.strict && r.enforce}<div class="cell-2">Copies · Windows {r.windows_copy} · Linux {r.linux_copy.action}</div>{/if}
+              {#if r.strict && r.enforce}<div class="cell-2">Copies · Windows {r.windows_copy} · Linux {r.linux_copy.action}{r.linux_copy.user_dirs && r.linux_copy.action !== 'report' ? ' incl. home directories' : ''}</div>{/if}
               {#if r.linux_guard != null}<span class="badge warn">Linux open guard{r.linux_guard.length ? '' : ' · all programs'}</span>{/if}
               {#if r.lockdown}<span class="badge warn"><Icon name="lock" size={11} /> Lockdown</span>{/if}
               {#if r.ad_lock}<span class="badge warn">AD lock</span>{/if}
@@ -322,7 +322,9 @@
                 <option value="delete">Delete permanently</option>
               </select>
               {#if editing.linux_copy.action !== 'report'}
-                <div class="hint">Only eligible copies in administrator-controlled directories can be removed. Backup tools can trigger this action too.</div>
+                <div class="hint">Only eligible copies can be removed. Backup tools can trigger this action too.</div>
+                <label class="check"><input type="checkbox" bind:checked={editing.linux_copy.user_dirs} />
+                  <span class="t"><b>Include home directories</b><span>Otherwise only copies in administrator-controlled directories are removed. A copy is recognized by its file name, so prefer Quarantine here: a user's own file of the same name can be affected. Needs an updated agent.</span></span></label>
                 <label for="backup-exempt">Exempt executables from Linux copy removal</label>
                 <textarea id="backup-exempt" rows="2" class="mono" bind:value={copyExempt} placeholder="/usr/bin/rsync"></textarea>
                 <div class="hint">One absolute executable path per line. Alerts and the network cage still apply.</div>

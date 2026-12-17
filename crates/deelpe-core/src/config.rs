@@ -72,6 +72,9 @@ pub struct LinuxCopy {
     /// Exact executable paths. A missing process identity cannot disprove an exemption.
     #[serde(default)]
     pub exempt_processes: Vec<String>,
+    /// Act in directories owned by the copy's owner too, such as a home.
+    /// Off by default: existing rules must not start deleting there.
+    pub user_dirs: bool,
 }
 
 impl LinuxCopy {
