@@ -5,6 +5,7 @@
   import { notify } from '../lib/session.svelte';
   import Icon from '../lib/Icon.svelte';
   import PageHead from '../lib/PageHead.svelte';
+  import { pick } from '../lib/pick';
   import SearchBox from '../lib/SearchBox.svelte';
 
   type Action = 'restore' | 'delete';
@@ -26,29 +27,62 @@
       && (!filter || (r.pending ? 'queued' : r.result ?? 'held') === filter);
   }));
 
-  async function request(row: Entry, action: Action) {
+  const key = (r: Entry) => r.agent_id + '/' + r.entry_id;
+  const ready = (r: Entry) => r.present && !r.revoked && !r.pending;
+  let picked = $state<Set<string>>(new Set());
+  // For range selection with the shift key.
+  let anchor: string | null = null;
+  const open = $derived(rows.filter(ready));
+  // Only what is on screen: a tick hidden by the search must not be deleted
+  // along with the visible ones.
+  const chosen = $derived(open.filter((r) => picked.has(key(r))));
+  const allPicked = $derived(open.length > 0 && chosen.length === open.length);
+
+  function toggle(r: Entry, e: MouseEvent) {
+    picked = pick(picked, open.map(key), key(r), e.shiftKey ? anchor : null);
+    anchor = key(r);
+  }
+
+  function toggleAll() {
+    picked = allPicked ? new Set() : new Set(open.map(key));
+    anchor = null;
+  }
+
+  async function request(targets: Entry[], action: Action) {
     const restore = action === 'restore';
+    const one = targets.length === 1 ? targets[0] : null;
+    const listed = targets.slice(0, 5).map((r) => r.agent + ': ' + r.metadata.original);
+    if (targets.length > 5) listed.push('and ' + (targets.length - 5) + ' more');
+    const what = one ? 'this copy' : targets.length + ' copies';
     if (!await ask({
-      title: restore ? 'Restore this copy?' : 'Permanently delete this copy?',
-      body: row.agent + '\n' + row.metadata.original + '\nEntry ' + row.entry_id,
+      title: restore ? `Restore ${what}?` : `Permanently delete ${what}?`,
+      body: one ? one.agent + '\n' + one.metadata.original + '\nEntry ' + one.entry_id : listed.join('\n'),
       detail: restore
-        ? 'At the next check-in the agent will restore the file to its original path and keep the quarantine copy. Existing files are never overwritten.'
+        ? 'At the next check-in the agent will restore each file to its original path and keep the quarantine copy. Existing files are never overwritten.'
         : 'At the next check-in the agent will permanently delete only the quarantine copy. Any restored file stays in place. This cannot be undone.',
       confirmLabel: restore ? 'Restore' : 'Permanently delete',
       danger: !restore,
     })) return;
     busy = true;
-    try {
-      await api('/api/quarantine/' + row.agent_id + '/' + row.entry_id, {
-        method: 'POST', body: { revision: row.revision, action },
-      });
-      notify((restore ? 'Restore' : 'Deletion') + ' queued for ' + row.agent);
-    } catch (e) {
-      notify((e as Error).message, true);
-    } finally {
-      await inventory.reload();
-      busy = false;
+    let failed = 0, reason = '';
+    // ponytail: one request per copy, each with its own revision check and
+    // audit entry. A bulk endpoint if anyone clears thousands at once.
+    for (const r of targets) {
+      try {
+        await api('/api/quarantine/' + key(r), { method: 'POST', body: { revision: r.revision, action } });
+      } catch (e) {
+        failed++;
+        reason ||= (e as Error).message;
+      }
     }
+    const verb = restore ? 'Restore' : 'Deletion';
+    if (failed) notify(one ? reason : `${verb} queued for ${targets.length - failed} of ${targets.length} copies. ${reason}`, true);
+    else notify(`${verb} queued for ${one ? one.agent : targets.length + ' copies'}`);
+    const next = new Set(picked);
+    for (const r of targets) next.delete(key(r));
+    picked = next;
+    await inventory.reload();
+    busy = false;
   }
 </script>
 
@@ -69,6 +103,12 @@
     <option value="failed">Failed</option>
   </select>
   <span class="spacer"></span>
+  {#if chosen.length > 0}
+    <span class="badge accent">{chosen.length} selected</span>
+    <button class="btn sm" disabled={busy || !!inventory.error} onclick={() => request(chosen, 'restore')}>Restore selected</button>
+    <button class="btn sm danger" disabled={busy || !!inventory.error} onclick={() => request(chosen, 'delete')}>Permanently delete selected</button>
+    <button class="btn ghost sm" onclick={() => (picked = new Set())}>Clear selection</button>
+  {/if}
   <span class="muted small" aria-live="polite">{rows.length} {rows.length === 1 ? 'entry' : 'entries'}</span>
 </div>
 
@@ -90,14 +130,22 @@
     <div class="tablewrap">
       <table>
         <thead><tr>
+          <th class="pick"><input type="checkbox" checked={allPicked} onchange={toggleAll} disabled={open.length === 0}
+            title="Select every copy listed" aria-label="Select every copy listed" /></th>
           {#each ['Original path', 'Agent', 'Owner', 'Quarantined (' + tzName() + ')', 'Status', 'Actions'] as title}
             <th><span class="th">{title}</span></th>
           {/each}
         </tr></thead>
         <tbody>
-          {#each rows as r (r.agent_id + '/' + r.entry_id)}
+          {#each rows as r (key(r))}
             {@const m = r.metadata}
-            <tr>
+            <tr class:picked={ready(r) && picked.has(key(r))}>
+              <td class="pick">
+                {#if ready(r)}
+                  <input type="checkbox" checked={picked.has(key(r))} onclick={(e) => toggle(r, e)}
+                    aria-label="Select {m.original} on {r.agent}" title="Shift-click selects a range" />
+                {/if}
+              </td>
               <td class="path">
                 <bdi class="mono">{m.original}</bdi>
                 <div class="meta">
@@ -129,8 +177,8 @@
                   <span class="muted">{r.revoked ? 'Agent revoked' : 'Entry unavailable'}</span>
                 {:else}
                   <div class="controls">
-                    <button class="btn sm" disabled={busy || !!r.pending || !!inventory.error} onclick={() => request(r, 'restore')}>Restore</button>
-                    <button class="btn sm danger" disabled={busy || !!r.pending || !!inventory.error} onclick={() => request(r, 'delete')}>Permanently delete</button>
+                    <button class="btn sm" disabled={busy || !!r.pending || !!inventory.error} onclick={() => request([r], 'restore')}>Restore</button>
+                    <button class="btn sm danger" disabled={busy || !!r.pending || !!inventory.error} onclick={() => request([r], 'delete')}>Permanently delete</button>
                   </div>
                 {/if}
               </td>
@@ -147,17 +195,19 @@
   td { vertical-align: top; overflow-wrap: anywhere; }
   .owner { max-width: 17em; font-size: 12px; }
   .path { min-width: 180px; width: 23%; }
-  td:nth-child(2) { width: 17%; }
+  td:nth-child(3) { width: 17%; }
   .path bdi { white-space: pre-wrap; }
   .meta { margin-top: 5px; font-size: 12px; color: var(--muted); }
   .controls { display: flex; flex-wrap: wrap; gap: 6px; }
   @media (max-width: 800px) {
-    thead { display: none; }
-    tr { display: grid; grid-template-columns: 1fr 1fr; border-bottom: var(--rule); padding: 8px; }
+    th:not(.pick) { display: none; }
+    tr { display: grid; grid-template-columns: 30px 1fr 1fr; border-bottom: var(--rule); padding: 8px; }
+    tr.picked { background: var(--accent-2); }
     td { border: 0; min-width: 0; padding: 6px; }
-    td:nth-child(2) { width: auto; }
-    .path, td:last-child { width: auto; grid-column: 1 / -1; }
+    td:nth-child(3) { width: auto; }
+    .path, td:last-child { width: auto; grid-column: 2 / -1; }
+    td.pick { grid-row: 1 / span 4; }
     .owner::before { content: 'Owner '; }
-    td:nth-child(4)::before { content: 'Quarantined '; }
+    td:nth-child(5)::before { content: 'Quarantined '; }
   }
 </style>

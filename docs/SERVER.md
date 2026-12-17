@@ -420,6 +420,8 @@ two, or it drops the very copy the correlator is still waiting for
 is set, the workstation applies its selected action after the write. The
 dashboard lists eligible quarantined copies under **Monitoring → Quarantine**.
 Only administrators can queue restore and permanent removal.
+Tick several copies (Shift-click for a range) to queue them together; ticked
+copies hidden by the search or the status filter are left out.
 
 **The rules survive a restart.** The agent writes every rule set it accepts
 to `C:\ProgramData\deelpe\state.json` and puts it back in force at start-up
