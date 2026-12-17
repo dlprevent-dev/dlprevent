@@ -937,11 +937,16 @@ pub(crate) mod tests {
         ))
     }
 
+    /// Free for UDP **and** TCP, the receiver binds both. A port picked for
+    /// UDP alone can still belong to a database connection of another test.
     fn free_port() -> SocketAddr {
-        std::net::UdpSocket::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
+        loop {
+            let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = tcp.local_addr().unwrap();
+            if std::net::UdpSocket::bind(addr).is_ok() {
+                return addr;
+            }
+        }
     }
 
     fn read_line(user: &str, file: &str, size: &str) -> String {
