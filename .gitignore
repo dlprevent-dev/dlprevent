@@ -23,6 +23,10 @@ dist/
 /dlprevent-architecture.jpeg
 apps/macos/DeelpeBar/*.app/
 
+# Local only: lab scripts and logo drafts
+/lab/
+/output/
+
 # Agent working rules: stay local, do not belong in the published repo
 /CLAUDE.md
 /context.md

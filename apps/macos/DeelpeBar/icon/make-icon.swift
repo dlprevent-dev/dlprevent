@@ -1,4 +1,4 @@
-// Draws the app icon, the DLPrevent emblem (output/branding/dlprevent-emblem.svg)
+// Draws the app icon, the DLPrevent emblem (docs/images/logo.svg)
 // on the macOS icon grid, and writes an .icns.
 // Call: swift icon/make-icon.swift <target.icns>
 import AppKit
