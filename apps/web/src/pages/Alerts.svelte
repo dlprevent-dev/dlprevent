@@ -11,6 +11,7 @@
   import GuardReport from '../lib/GuardReport.svelte';
   import { alertRules, BUILT_IN } from '../lib/guard';
   import PageHead from '../lib/PageHead.svelte';
+  import { pick } from '../lib/pick';
   import SearchBox from '../lib/SearchBox.svelte';
   import SortHeader from '../lib/SortHeader.svelte';
   import { ask } from '../lib/confirm.svelte';
@@ -243,22 +244,8 @@
   const allPicked = $derived(openRows.length > 0 && openRows.every((a) => picked.has(a.id)));
 
   function toggle(a: Alert, e: MouseEvent) {
-    const next = new Set(picked);
-    const ids = e.shiftKey && anchor !== null ? range(anchor, a.id) : [a.id];
-    // The range follows the anchor: ticking or unticking goes by what
-    // happens to the clicked row.
-    const on = !picked.has(a.id);
-    for (const id of ids) (on ? next.add(id) : next.delete(id));
-    picked = next;
+    picked = pick(picked, openRows.map((r) => r.id), a.id, e.shiftKey ? anchor : null);
     anchor = a.id;
-  }
-
-  /** All open rows between two ids, in the order of the table. */
-  function range(from: number, to: number): number[] {
-    const ids = openRows.map((a) => a.id);
-    const i = ids.indexOf(from), j = ids.indexOf(to);
-    if (i < 0 || j < 0) return [to];
-    return ids.slice(Math.min(i, j), Math.max(i, j) + 1);
   }
 
   function toggleAll() {
@@ -652,9 +639,6 @@
   .raw > summary { cursor: pointer; color: var(--muted); font-size: 12px; }
   .raw > .detail { margin-top: 8px; }
   /* Narrow and centred: the column should not stand out next to the id. */
-  .pick { width: 30px; text-align: center; padding-right: 0 !important; }
-  .pick input { accent-color: var(--accent); cursor: pointer; margin: 0; }
-  tr.picked > td { background: var(--accent-2); }
   /* The destination's plain name stands next to the address, not instead of
      it: the address stays the fact, the name is the information about it. */
   .dest { color: var(--text-2); }

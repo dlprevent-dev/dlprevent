@@ -336,3 +336,8 @@ pre.detail { background: var(--panel-2); border: var(--rule); border-radius: 0; 
 @media (prefers-reduced-motion: reduce) {
   * { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
 }
+
+/* The tick column of a table whose rows can be acted on together. */
+.pick { width: 30px; text-align: center; padding-right: 0 !important; }
+.pick input { accent-color: var(--accent); cursor: pointer; margin: 0; }
+tr.picked > td { background: var(--accent-2); }
