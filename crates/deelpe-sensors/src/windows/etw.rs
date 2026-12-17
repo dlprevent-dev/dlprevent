@@ -372,7 +372,7 @@ fn file_event(ctx: &mut Ctx, rec: *mut EVENT_RECORD, id: u16) -> Option<Event> {
             // milliseconds — 849 creates on 373 addresses in 20 s on the DC,
             // 2026-10-05. Every read on the reused object then counted as
             // the old opener reading the protected file: Chrome, after one
-            // upload from `\\cy-dc-lab-01\GL\Zahlen`, stayed touched
+            // upload from `\\srv01\GL\Zahlen`, stayed touched
             // overnight and its push heartbeat (26 B to :5228) raised a
             // Denied alert every 15 minutes.
             ctx.open.remove(&obj);

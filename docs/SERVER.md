@@ -114,7 +114,7 @@ Entra ID sends group object IDs, not names: put the IDs in, and add the
 groups claim under Token configuration. For a provider whose certificate
 comes from your own CA (an on-premises Keycloak or ADFS), paste that CA
 under "Provider's CA certificate". A Keycloak to try it against in one
-command: `lab/keycloak/setup.sh <dashboard-url> <keycloak-host>`.
+command: `scripts/sso-test-keycloak/setup.sh <dashboard-url> <keycloak-host>`.
 
 Set up single sign-on in the enterprise edition before 2026-09-28? Its
 configuration and accounts carry over, but the redirect URI moved from
