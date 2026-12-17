@@ -283,7 +283,8 @@ mod tests {
         // database row.
         let checks: &[(&str, &str, &[&str])] = &[
             ("Alert", db::ALERT_COLS, &[]),
-            ("Rule", db::RULE_COLS, &[]),
+            // Computed by the rule list from the reported shares.
+            ("Rule", db::RULE_COLS, &["misses_endpoints"]),
             // `online` is computed by `AgentView` from the last report.
             ("Agent", db::AGENT_COLS, &["online"]),
             ("Source", db::SOURCE_COLS, &[]),
@@ -657,6 +658,52 @@ mod tests {
             .await
             .unwrap();
         serde_json::from_slice(&body).unwrap()
+    }
+
+    /// Until this existed such a rule stood green in the list, no agent got
+    /// it and nobody was told.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_rule_list_names_a_rule_that_reaches_no_workstation(pool: sqlx::PgPool) {
+        let admin = test_session(&pool, "admin").await;
+        let app = router(test_app(pool.clone()), Router::new());
+        sqlx::query("INSERT INTO rules (name, path) VALUES ('GL', 'GL'), ('HR', 'HR')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let missed = || async {
+            let rules = response_json(get(&app, "/api/rules", &admin).await).await;
+            let name = |r: &serde_json::Value| r["name"].as_str().unwrap().to_string();
+            let rules = rules.as_array().unwrap();
+            rules
+                .iter()
+                .filter(|r| r["misses_endpoints"] == true)
+                .map(name)
+                .collect::<Vec<_>>()
+        };
+        let agent = |name: &'static str, kind: &'static str, status: serde_json::Value| {
+            sqlx::query(
+                "INSERT INTO agents (id, name, kind, version, cert_fingerprint, cert_not_after, status) \
+                 VALUES ($1, $2, $3, '0.3.3', $2, now() + interval '1 year', $4)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(name)
+            .bind(kind)
+            .bind(status)
+        };
+        let shares = json!({ "shares": [{ "name": "GL", "path": "C:\\Freigaben\\GL" }] });
+        agent("FS-01", "windows_server", shares)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            missed().await.is_empty(),
+            "no workstation, nobody misses it"
+        );
+        agent("WS-01", "windows_client", json!({}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(missed().await, ["HR"], "GL is a share, HR is not");
     }
 
     #[sqlx::test(migrations = "./migrations")]

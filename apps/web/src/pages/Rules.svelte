@@ -208,7 +208,9 @@
               {#if !r.lockdown && !r.ad_lock && !r.strict && r.linux_guard == null}<span class="muted">–</span>{/if}
               {#if r.allowed_groups.length}<div class="cell-2">allowed: {r.allowed_groups.join(', ')}</div>{/if}
             </td>
-            <td>{#if r.enabled}<span class="badge ok"><span class="dot"></span> on</span>{:else}<span class="badge">off</span>{/if}</td>
+            <td>{#if r.enabled}<span class="badge ok"><span class="dot"></span> on</span>{:else}<span class="badge">off</span>{/if}
+              {#if r.misses_endpoints}<span class="badge warn"><Icon name="alert" size={11} /> Not on workstations</span>
+                <div class="cell-2" title="No enrolled Windows file server has a share of this name, so no workstation, Mac or Linux device gets the rule.">No such share. Use the full path.</div>{/if}</td>
             <td class="nowrap muted">{fmtTime(r.updated_at)}</td>
             <td class="nowrap">{#if admin}
               <button class="btn sm ghost" onclick={() => edit(r)} title="Edit" aria-label="Edit"><Icon name="edit" size={14} /></button>
@@ -235,8 +237,8 @@
             <div class="hint">Relative (<code>GL</code>) matches every folder of that name on a NAS or file server;
               absolute (<code>/volume1/GL</code>, <code>D:\Shares\GL</code>) only there.
               {#if !isAbsolute(editing.path)}
-                <strong>A workstation cannot use this path</strong> and will report the rule as unusable. For the same
-                folder seen from a client, add a second rule with <code class="mono">\\server\share</code>.
+                <strong>A workstation gets this rule only</strong> if an enrolled Windows file server has a share of
+                that name. For any other folder, add a second rule with <code class="mono">\\server\share</code>.
               {/if}</div></div>
         </div>
       </fieldset>

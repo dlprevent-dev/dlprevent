@@ -307,6 +307,10 @@ pub struct RuleRow {
     pub enabled: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
+    /// No workstation, Mac or Linux device gets this rule, see
+    /// `agent::misses_endpoints`. Not a column: only the rule list fills it.
+    #[sqlx(default)]
+    pub misses_endpoints: bool,
 }
 
 impl RuleRow {

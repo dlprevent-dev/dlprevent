@@ -384,6 +384,18 @@ fn endpoint_rules(r: &db::RuleRow, servers: &[db::FileServer]) -> Vec<deelpe_cor
         .collect()
 }
 
+/// Does this rule fall away for every endpoint? [`endpoint_rules`] leaves out
+/// a name no share carries, so no agent ever hears of it and none can report
+/// it: only the rule list can say that a green rule protects nothing there.
+///
+/// A rule of a file server is fine without a share: that server watches it.
+pub(crate) fn misses_endpoints(r: &db::RuleRow, servers: &[db::FileServer]) -> bool {
+    r.enabled
+        && r.scope != "source"
+        && !servers.iter().any(|s| Some(s.id) == r.agent_id)
+        && endpoint_rules(r, servers).is_empty()
+}
+
 /// Upper bound for an agent's acknowledgements; at most 100 instructions go
 /// out per report, with headroom for repeats.
 const LEARN_DONE_MAX: usize = 500;
@@ -686,6 +698,7 @@ mod tests {
             enabled: true,
             created_at: Utc::now(),
             updated_at: Utc::now(),
+            misses_endpoints: false,
         }
     }
 
@@ -734,6 +747,30 @@ mod tests {
             .all(|r| r.strict && r.enforce && r.id == out[0].id));
         // Not a folder of a share: do not deliver, rather than point at nothing.
         assert!(endpoint_rules(&rule(r"C:\Windows\Temp", Some(id)), &servers).is_empty());
+    }
+
+    #[test]
+    fn a_rule_no_endpoint_gets_is_named() {
+        let id = Uuid::from_u128(1);
+        let servers = vec![dc(id, "FS-01", "192.0.2.201")];
+        assert!(
+            misses_endpoints(&rule("HR", None), &servers),
+            "no such share"
+        );
+        assert!(misses_endpoints(&rule("GL", None), &[]), "no file server");
+        assert!(!misses_endpoints(&rule("GL", None), &servers), "a share");
+        assert!(!misses_endpoints(&rule(r"\\nas\HR", None), &servers));
+        assert!(!misses_endpoints(&rule(r"D:\HR", None), &servers));
+        assert!(
+            !misses_endpoints(&rule(r"C:\Windows\Temp", Some(id)), &servers),
+            "the file server watches it itself"
+        );
+        let mut nas = rule("HR", None);
+        nas.scope = "source".into();
+        assert!(!misses_endpoints(&nas, &servers), "meant for the NAS");
+        let mut off = rule("HR", None);
+        off.enabled = false;
+        assert!(!misses_endpoints(&off, &servers));
     }
 
     /// A server with no reported address behaves as before, and a rule that

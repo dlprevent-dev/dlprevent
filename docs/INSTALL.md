@@ -750,8 +750,8 @@ at all. `shares` lists the server's shares as the dashboard would show them.
 **Rule paths must be complete.** A workstation cannot resolve `GL`; there the
 rule needs `\\srv01\GL`, not a mapped letter such as `G:\GL`. For the shares
 of an enrolled Windows file server the central server fills the path in. A name
-that matches none of them protects nothing on the workstation, and nothing
-warns about it (see [SERVER.md](SERVER.md#windows-workstation-endpoint-agent)).
+that matches none of them protects nothing on the workstation; the dashboard
+marks such a rule *Not on workstations* (see [SERVER.md](SERVER.md#windows-workstation-endpoint-agent)).
 
 **The browser upload is blocked in Firefox straight away, in Chrome and Edge
 only once the browser is cloud-managed** (workstation role).
