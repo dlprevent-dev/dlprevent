@@ -6,7 +6,7 @@
   <key>CFBundleName</key><string>DLPrevent Network Filter</string>
   <key>CFBundleExecutable</key><string>ch.deelpe.bar.filter</string>
   <key>CFBundlePackageType</key><string>SYSX</string>
-  <key>CFBundleShortVersionString</key><string>0.3.4</string>
+  <key>CFBundleShortVersionString</key><string>0.3.5</string>
   <key>CFBundleVersion</key><string>1</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSSystemExtensionUsageDescription</key><string>Stops a program that has read from a strict folder from sending it anywhere but the allowed destinations.</string>
