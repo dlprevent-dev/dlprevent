@@ -20,6 +20,9 @@
 //! database is read the same way — the last message id instead of a byte
 //! offset — and it knows more than the files did: the platform user who
 //! wrote (`sessions.user_id`), not just the account the log lay under.
+//!
+//! **Profiles.** Each Hermes profile is a home of its own with its own
+//! database, `~/.hermes/profiles/<name>/`; its calls carry the name.
 
 use crate::Sensor;
 use anyhow::Result;
@@ -78,7 +81,8 @@ impl Sensor for Hermes {
                     let db = dbs
                         .entry(path.clone())
                         .or_insert_with(|| db::Db::new(path, account.clone(), first));
-                    for ev in db.poll() {
+                    for mut ev in db.poll() {
+                        ev.user = in_profile(ev.user, home);
                         if tx.send(Event::Agent(ev)).await.is_err() {
                             return Ok(());
                         }
@@ -87,7 +91,7 @@ impl Sensor for Hermes {
             }
             let mut found = Vec::new();
             for (home, account) in &homes {
-                let user = account.as_ref().map(|a| format!("account {a}"));
+                let user = in_profile(account.as_ref().map(|a| format!("account {a}")), home);
                 let Ok(entries) = std::fs::read_dir(home.join("sessions")) else {
                     continue;
                 };
@@ -133,12 +137,13 @@ impl Sensor for Hermes {
     }
 }
 
-/// `~/.hermes` of root and of every home, with the account it belongs to.
+/// `~/.hermes` of root and of every home, and the profiles in each, with the
+/// account they belong to.
 fn homes() -> Vec<(PathBuf, Option<String>)> {
     let mut out = Vec::new();
     let root = Path::new("/root/.hermes");
     if root.is_dir() {
-        out.push((root.to_path_buf(), Some("root".to_string())));
+        with_profiles(root.to_path_buf(), Some("root".to_string()), &mut out);
     }
     for home in HOMES {
         let Ok(entries) = std::fs::read_dir(home) else {
@@ -147,11 +152,49 @@ fn homes() -> Vec<(PathBuf, Option<String>)> {
         for e in entries.flatten() {
             let dir = e.path().join(".hermes");
             if dir.is_dir() {
-                out.push((dir, Some(e.file_name().to_string_lossy().into_owned())));
+                let account = Some(e.file_name().to_string_lossy().into_owned());
+                with_profiles(dir, account, &mut out);
             }
         }
     }
     out
+}
+
+/// A Hermes home and the homes of its profiles. A profile that is a link is
+/// left out: what it points to would be read twice, or is not Hermes's. So is
+/// a name Hermes would not give: whoever owns the home picks it, and it ends
+/// up in the log and in alerts.
+fn with_profiles(home: PathBuf, account: Option<String>, out: &mut Vec<(PathBuf, Option<String>)>) {
+    let profiles = std::fs::read_dir(home.join("profiles"));
+    out.push((home, account.clone()));
+    for e in profiles.into_iter().flatten().flatten() {
+        if e.file_type().is_ok_and(|t| t.is_dir()) && e.file_name().to_str().is_some_and(is_profile)
+        {
+            out.push((e.path(), account.clone()));
+        }
+    }
+}
+
+/// Hermes's own rule for a profile's name (`PROFILE_ID_RE`).
+fn is_profile(name: &str) -> bool {
+    name.len() <= 64
+        && name.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+        && name
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+}
+
+/// Who asked, and in which profile if `home` is one's.
+fn in_profile(user: Option<String>, home: &Path) -> Option<String> {
+    let is_profile = home.parent().and_then(Path::file_name) == Some("profiles".as_ref());
+    let Some(name) = home.file_name().filter(|_| is_profile) else {
+        return user;
+    };
+    let profile = format!("profile {}", name.to_string_lossy());
+    Some(match user {
+        Some(u) => format!("{u}, {profile}"),
+        None => profile,
+    })
 }
 
 /// Platform and model out of the first line, if it is the session's.
@@ -564,6 +607,34 @@ mod tests {
         format!(
             r#"{{"id":"{id}","call_id":"{id}","response_item_id":"fc_00","type":"function","function":{{"name":"{name}","arguments":{args}}}}}"#
         )
+    }
+
+    #[test]
+    fn every_profile_is_a_home_and_names_itself() {
+        let home = std::env::temp_dir().join(format!("deelpe-profiles-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("profiles/coder")).unwrap();
+        std::fs::write(home.join("profiles/note.txt"), "").unwrap();
+        std::fs::create_dir_all(home.join("profiles/x\nERROR forged")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&home, home.join("profiles/link")).unwrap();
+        let mut out = Vec::new();
+        with_profiles(home.clone(), Some("root".into()), &mut out);
+        let coder = home.join("profiles/coder");
+        assert_eq!(
+            out,
+            [
+                (home.clone(), Some("root".to_string())),
+                (coder.clone(), Some("root".to_string()))
+            ]
+        );
+        let who = || Some("user Jane (4711)".to_string());
+        assert_eq!(in_profile(who(), &home), who());
+        assert_eq!(
+            in_profile(who(), &coder).as_deref(),
+            Some("user Jane (4711), profile coder")
+        );
+        assert_eq!(in_profile(None, &coder).as_deref(), Some("profile coder"));
+        std::fs::remove_dir_all(&home).unwrap();
     }
 
     #[test]

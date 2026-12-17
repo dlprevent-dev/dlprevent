@@ -283,6 +283,26 @@ Keep a backup of both files for this one. A Hermes feature that talks to a
 provider some other way than through `config.yaml` breaks when its key is
 gone; the guard log and Hermes's own errors then say which.
 
+### Several Hermes profiles
+
+A Hermes profile is a home of its own, `~/.hermes/profiles/<name>/`, with its
+own `config.yaml`, `.env` and `state.db`. The DLPrevent agent (0.3.4 or newer)
+finds them by itself and names the profile with each tool call
+(`user Jane Doe (123456789), profile coder`). The rest is done once per
+profile: the key out of its `.env`, its `base_url` to the guard, then the
+gateway restarted. Current Hermes serves all profiles from the one
+`hermes-gateway`; a profile can also have a service of its own,
+`hermes-gateway-<name>`.
+
+With one guard route per profile (`http://127.0.0.1:8787/coder/v1`) an alert
+of the guard names the profile as its route; see the
+[guard's README](https://github.com/dlprevent-dev/dlprevent-guard#what-hermes-needs).
+The profiles under *Guard* in the dashboard are something else: what a route
+may do.
+
+Profiles are not a sandbox: each runs as the same user and can read the
+others' files. What one of them must not read belongs in a guarded folder.
+
 ## Guarded folders
 
 What Hermes must never read or change, but does not need for its own work.
