@@ -133,8 +133,10 @@
   async function save(e: Event) {
     e.preventDefault();
     if (!editing) return;
+    // Worked out by the server for the list, not part of the rule.
+    const { misses_endpoints: _, ...rule } = editing;
     const body = {
-      ...editing,
+      ...rule,
       linux_guard: guardEnabled ? guardProcesses : null,
       linux_copy: { action: editing.linux_copy?.action ?? 'report', exempt_processes: copyExempt.split('\n').map(p => p.trim()).filter(Boolean) },
       allowed_groups: editing.allowed_groups ?? [],
