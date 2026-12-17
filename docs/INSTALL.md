@@ -1243,7 +1243,8 @@ On an unmanaged agent the corresponding entry in the `strict` array is
 
 ```json
 {"path":"/srv/finance","enforce":true,
- "linux_copy":{"action":"quarantine","exempt_processes":["/usr/bin/rsync"]}}
+ "linux_copy":{"action":"quarantine","exempt_processes":["/usr/bin/rsync"],
+                "user_dirs":false}}
 ```
 
 Use `report`, `quarantine` or `delete`. Start with reporting. A process
@@ -1259,9 +1260,43 @@ retains the fanotify descriptor, checks the device, inode and link count
 and rejects protected paths and aliases. Linux removal still needs a name.
 The agent requires a root-controlled directory chain, a single full mount of
 the target filesystem (ext, XFS or tmpfs) and a regular file with one link. User-writable
-directories, bind aliases, unresolved protected roots and uncertain
+directories (see the next section), bind aliases, unresolved protected roots and uncertain
 identities can therefore yield an alert without removal. Keep the quarantine
 outside all protected trees. The alert reason gives the outcome.
+
+#### Home directories
+
+**Include home directories** (`"user_dirs": true`) extends the action to
+directories that belong to a user. It is off by default, also after an
+upgrade, and needs an agent that knows the setting. Older agents ignore it
+and keep reporting.
+
+The copy has to belong to the same user as its directory. From the first
+directory that root does not control, every one down to the copy has to
+belong to that user as well, and no other filesystem may be mounted in
+between. The agent opens the chain without following links and then works on
+the opened directory, not on the path. If the user swaps the name at the last
+moment, the agent can only remove what that user could have removed. Copies
+that root wrote into a home, copies directly in `/tmp` and copies in shared
+group directories owned by root stay in place with an alert.
+
+- A copy is recognized by its file name. A program that read
+  `README.md` in the strict folder and then saves another `README.md` in the
+  home triggers the same action. Prefer **Quarantine** to **Delete** here.
+- This is not a barrier against a determined user. A renamed copy, a second
+  hard link or a program that still holds the file open keeps the data.
+- Homes on NFS, SMB or Btrfs are not covered. An own XFS or ext4 volume for
+  `/home` is.
+- A user could fill `/var` with copies. For homes the agent therefore stops
+  quarantining when less than a tenth of the volume would stay free. The copy
+  then stays in place with an alert.
+- Restoring applies the same checks, independent of the rule: the directory
+  has to belong to root or to the owner of the file. A link in its place is
+  refused. Under SELinux the file gets the default label of its directory.
+
+`scripts/test-linux-copy.sh` verified this with an ordinary user on ARM64:
+Rocky Linux 9.9 and AlmaLinux 10.3 (SELinux enforcing, XFS, on Alma also with
+`/home` as its own volume) and Ubuntu 24.04 (ext4).
 
 Quarantine copies the data into `/var/lib/deelpe/quarantine/<entry>/`
 (root, 0700), syncs it and its JSON record before removing the original,

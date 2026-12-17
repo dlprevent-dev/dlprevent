@@ -1,6 +1,9 @@
 //! Post-write intervention on Linux. The event holds the original fanotify
-//! descriptor. Linux unlinkat still takes a name, so only use directories
-//! where an unprivileged process cannot change that name or move an ancestor.
+//! descriptor. Linux unlinkat still takes a name. Root-controlled directories
+//! keep that name stable. In a user's own directory the name can change under
+//! us, so the directory is pinned by descriptor and has to belong to the owner
+//! of the copy: whatever the name points at by then, that user was able to
+//! remove it anyway.
 use anyhow::{bail, ensure, Context, Result};
 use deelpe_core::{
     config::{Config, CopyAction},
@@ -10,15 +13,15 @@ use deelpe_core::{
 };
 use serde::{Deserialize, Serialize};
 use std::{
-    ffi::CString,
+    ffi::{CString, OsStr},
     fs::{self, DirBuilder, File, Metadata, OpenOptions, Permissions},
-    io::{self, Write},
+    io::{self, Read, Write},
     os::unix::{
         ffi::OsStrExt,
         fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
-        io::AsRawFd,
+        io::{AsRawFd, FromRawFd},
     },
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 pub mod dashboard;
@@ -78,7 +81,14 @@ impl LinuxEnforcer<'_> {
                 "exempt backup process"
             );
         }
-        intervene(self.cfg, f, policy.action, alert.id, Path::new(VAULT))
+        intervene(
+            self.cfg,
+            f,
+            policy.action,
+            policy.user_dirs,
+            alert.id,
+            Path::new(VAULT),
+        )
     }
 }
 
@@ -161,8 +171,76 @@ fn trusted_dir(dir: &Path) -> Result<File> {
     Ok(fd)
 }
 
-fn check_name(f: &FileEvent, before: &Metadata) -> Result<()> {
-    let m = fs::symlink_metadata(&f.path)?;
+fn mount_id(f: &File) -> Result<u64> {
+    // Unlike fstat this never asks the filesystem: a FUSE server run by the
+    // user could leave us waiting for the answer. openat2 needs Linux 5.6.
+    fs::read_to_string(format!("/proc/self/fdinfo/{}", f.as_raw_fd()))?
+        .lines()
+        .find_map(|l| l.strip_prefix("mnt_id:"))
+        .context("no mount id")?
+        .trim()
+        .parse()
+        .context("mount id")
+}
+
+/// One path component below `dir`. Never follows a link.
+fn step(dir: &File, name: &OsStr, flags: i32, cross_mounts: bool) -> Result<File> {
+    let name_c = CString::new(name.as_bytes())?;
+    let flags = flags | libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), name_c.as_ptr(), flags) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error())
+            .with_context(|| format!("cannot open {}", name.to_string_lossy()));
+    }
+    let next = unsafe { File::from_raw_fd(fd) };
+    ensure!(
+        cross_mounts || mount_id(&next)? == mount_id(dir)?,
+        "mount inside a user-writable directory"
+    );
+    Ok(next)
+}
+
+/// Pin the directory of a copy. Root controls the whole chain or, from some
+/// point down, everything belongs to `owner`, who is not root. The flag tells
+/// the second case.
+fn pin_dir(dir: &Path, owner: Option<u32>) -> Result<(File, bool)> {
+    let mut parts = dir.components();
+    ensure!(parts.next() == Some(Component::RootDir), "relative path");
+    let mut fd = File::open("/")?;
+    let mut users = false;
+    loop {
+        let next = parts.next();
+        let m = fd.metadata()?;
+        let writable = m.mode() & 0o022 != 0;
+        // A sticky parent such as /tmp protects the directories in it, but
+        // cannot itself be the final one.
+        let sticky = next.is_some() && m.mode() & 0o1000 != 0;
+        if users || m.uid() != 0 || (writable && !sticky) {
+            ensure!(
+                owner.is_some_and(|o| o != 0 && o == m.uid()),
+                "directory not controlled by root or an accepted owner: {}",
+                dir.display()
+            );
+            users = true;
+        }
+        match next {
+            None => break,
+            Some(Component::Normal(name)) => {
+                fd = step(&fd, name, libc::O_DIRECTORY, !users && !writable)?;
+            }
+            Some(_) => bail!("directory alias"),
+        }
+    }
+    unique_mount(
+        fd.metadata()?.dev(),
+        &fs::read_to_string("/proc/self/mountinfo")?,
+    )?;
+    Ok((fd, users))
+}
+
+fn check_name(parent: &File, f: &FileEvent, before: &Metadata) -> Result<()> {
+    let name = f.path.file_name().context("copy name")?;
+    let m = step(parent, name, 0, false)?.metadata()?;
     ensure!(
         m.is_file() && m.nlink() == 1 && f.nlink == Some(1),
         "non-regular file or hard link"
@@ -192,15 +270,26 @@ fn vault_dir(path: &Path) -> Result<File> {
     Ok(dir)
 }
 
+// A user decides how often and how much to copy. Leave room for the rest of
+// the system instead of filling /var. Returns whether `size` more bytes fit.
+fn has_room(dir: &File, size: u64) -> Result<bool> {
+    let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstatvfs(dir.as_raw_fd(), &mut s) } != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    Ok((s.f_bavail * s.f_frsize).saturating_sub(size) >= s.f_blocks * s.f_frsize / 10)
+}
+
 fn intervene(
     cfg: &Config,
     f: &FileEvent,
     action: CopyAction,
+    user_dirs: bool,
     alert_id: u64,
     vault: &Path,
 ) -> Result<String> {
     ensure!(unsafe { libc::geteuid() } == 0, "root required");
-    let mut source = f
+    let source = f
         .closed_file
         .as_deref()
         .context("missing kernel file reference")?;
@@ -218,13 +307,16 @@ fn intervene(
         ),
         "unsupported copy filesystem"
     );
-    let parent = trusted_dir(f.path.parent().context("copy parent")?)?;
+    let (parent, users) = pin_dir(
+        f.path.parent().context("copy parent")?,
+        user_dirs.then_some(before.uid()),
+    )?;
     ensure!(
         parent.metadata()?.dev() == before.dev() && !f.path.starts_with(vault),
         "mount or vault target"
     );
     outside(cfg, &f.path)?;
-    check_name(f, &before)?;
+    check_name(&parent, f, &before)?;
     let name = CString::new(f.path.file_name().context("copy name")?.as_bytes())?;
     let note = match action {
         CopyAction::Report => bail!("report only"),
@@ -232,6 +324,10 @@ fn intervene(
         CopyAction::Quarantine => {
             outside(cfg, vault)?;
             let dir = vault_dir(vault)?;
+            ensure!(
+                !users || has_room(&dir, before.len())?,
+                "quarantine volume is running full"
+            );
             let now = chrono::Utc::now();
             let id = format!("{alert_id}-{}", now.timestamp_nanos_opt().context("clock")?);
             let entry = vault.join(&id);
@@ -259,8 +355,9 @@ fn intervene(
             // the directory entries are durable. A partial entry without
             // metadata cannot be restored.
             let mut payload = create("data")?;
+            // Bounded: somebody may still be appending.
             ensure!(
-                io::copy(&mut source, &mut payload)? == record.size,
+                io::copy(&mut source.take(record.size + 1), &mut payload)? == record.size,
                 "size changed"
             );
             payload.sync_all()?;
@@ -274,7 +371,7 @@ fn intervene(
     };
     // No fallible work after the single commit point.
     outside(cfg, &f.path)?;
-    check_name(f, &before)?;
+    check_name(&parent, f, &before)?;
     if unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) } != 0 {
         return Err(io::Error::last_os_error().into());
     }
@@ -296,7 +393,9 @@ fn restore_record(cfg: &Config, entry: &Path, record: &Record) -> Result<()> {
     outside(cfg, entry)?;
     let path = &record.original;
     let dir = path.parent().context("original directory")?;
-    let parent = trusted_dir(dir)?;
+    // An administrator asked for this one file, so no rule setting here. The
+    // pinned directory still has to be root's or the file owner's.
+    let (parent, _) = pin_dir(dir, Some(record.uid))?;
     outside(cfg, path)?;
     let name = CString::new(path.file_name().context("original name")?.as_bytes())?;
     let mut data = File::open(entry.join("data"))?;
@@ -306,7 +405,8 @@ fn restore_record(cfg: &Config, entry: &Path, record: &Record) -> Result<()> {
         .write(true)
         .custom_flags(libc::O_TMPFILE)
         .mode(0o600)
-        .open(dir)
+        // The pinned directory, not the path: that may lead elsewhere by now.
+        .open(format!("/proc/self/fd/{}", parent.as_raw_fd()))
         .context("restore needs O_TMPFILE")?;
     ensure!(
         io::copy(&mut data, &mut tmp)? == record.size,
@@ -386,16 +486,17 @@ mod tests {
         fs::write(&copy, b"first").unwrap();
         let f = observed(&copy);
         let before = f.closed_file.as_ref().unwrap().metadata().unwrap();
-        check_name(&f, &before).unwrap();
+        let parent = File::open(dir.path()).unwrap();
+        check_name(&parent, &f, &before).unwrap();
         fs::rename(&copy, dir.path().join("other")).unwrap();
         fs::write(&copy, b"replacement").unwrap();
-        assert!(check_name(&f, &before).is_err());
+        assert!(check_name(&parent, &f, &before).is_err());
         fs::remove_file(&copy).unwrap();
         symlink(&original, &copy).unwrap();
-        assert!(check_name(&f, &before).is_err());
+        assert!(check_name(&parent, &f, &before).is_err());
         fs::remove_file(&copy).unwrap();
         fs::hard_link(&original, &copy).unwrap();
-        assert!(check_name(&observed(&copy), &fs::metadata(&original).unwrap()).is_err());
+        assert!(check_name(&parent, &observed(&copy), &fs::metadata(&original).unwrap()).is_err());
         let alias = dir.path().join("alias");
         symlink(dir.path(), &alias).unwrap();
         let cfg = Config {
@@ -428,7 +529,7 @@ mod tests {
         assert_ne!(old.dev(), fs::metadata(dir.path()).unwrap().dev());
         let cfg = Config::default();
         let f = observed(&file);
-        intervene(&cfg, &f, CopyAction::Quarantine, 9, &vault).unwrap();
+        intervene(&cfg, &f, CopyAction::Quarantine, false, 9, &vault).unwrap();
         assert!(!file.exists());
         assert_eq!(fs::metadata(&vault).unwrap().mode() & 0o777, 0o700);
         let entry = fs::read_dir(&vault).unwrap().next().unwrap().unwrap();
@@ -459,12 +560,157 @@ mod tests {
             watched: vec![dir.path().into()],
             ..Default::default()
         };
-        assert!(intervene(&protected, &f, CopyAction::Delete, 1, Path::new(VAULT)).is_err());
+        assert!(intervene(
+            &protected,
+            &f,
+            CopyAction::Delete,
+            false,
+            1,
+            Path::new(VAULT)
+        )
+        .is_err());
         let vault = dir.path().join("bad");
         fs::write(&vault, b"unusable").unwrap();
-        assert!(intervene(&Config::default(), &f, CopyAction::Quarantine, 1, &vault).is_err());
+        assert!(intervene(
+            &Config::default(),
+            &f,
+            CopyAction::Quarantine,
+            false,
+            1,
+            &vault
+        )
+        .is_err());
         fs::set_permissions(dir.path(), Permissions::from_mode(0o777)).unwrap();
-        assert!(intervene(&Config::default(), &f, CopyAction::Delete, 1, &vault).is_err());
+        assert!(intervene(&Config::default(), &f, CopyAction::Delete, false, 1, &vault).is_err());
         assert_eq!(fs::read(file).unwrap(), b"keep");
+    }
+
+    const ALICE: u32 = 4711;
+
+    fn give(path: &Path, uid: u32) {
+        std::os::unix::fs::chown(path, Some(uid), Some(uid)).unwrap();
+    }
+
+    // /srv/<tmp>/alice/docs/sample, everything from `alice` down hers.
+    fn home() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let dir = tempfile::tempdir_in("/srv").unwrap();
+        fs::set_permissions(dir.path(), Permissions::from_mode(0o755)).unwrap();
+        let docs = dir.path().join("alice/docs");
+        fs::create_dir_all(&docs).unwrap();
+        let file = docs.join("sample");
+        fs::write(&file, b"copy").unwrap();
+        for p in [docs.parent().unwrap(), &docs, &file] {
+            give(p, ALICE);
+        }
+        // Group-writable, as a umask of 002 leaves it.
+        fs::set_permissions(&docs, Permissions::from_mode(0o775)).unwrap();
+        (dir, docs, file)
+    }
+
+    #[test]
+    #[ignore = "root in a disposable VM"]
+    fn user_directory_needs_the_setting_and_one_owner() {
+        let (dir, docs, file) = home();
+        let vault = dir.path().join("quarantine");
+        let cfg = Config::default();
+        let act = |on, action| intervene(&cfg, &observed(&file), action, on, 7, &vault);
+        assert!(act(false, CopyAction::Delete).is_err(), "not asked for");
+        give(&file, 0);
+        assert!(act(true, CopyAction::Delete).is_err(), "root's file");
+        give(&file, ALICE);
+        give(&docs, ALICE + 1);
+        assert!(act(true, CopyAction::Delete).is_err(), "someone else's");
+        give(&docs, 0);
+        assert!(act(true, CopyAction::Delete).is_err(), "root's below hers");
+        give(&docs, ALICE);
+        assert_eq!(fs::read(&file).unwrap(), b"copy");
+        assert!(act(true, CopyAction::Quarantine).is_ok());
+        assert!(!file.exists());
+
+        let id = fs::read_dir(&vault).unwrap().next().unwrap().unwrap();
+        let id = id.file_name().into_string().unwrap();
+        restore_from(&cfg, &vault, &id).unwrap();
+        let m = fs::metadata(&file).unwrap();
+        assert_eq!((m.uid(), m.gid(), m.nlink()), (ALICE, ALICE, 1));
+        assert_eq!(fs::read(&file).unwrap(), b"copy");
+        assert!(act(true, CopyAction::Delete).is_ok());
+        assert!(!file.exists());
+    }
+
+    #[test]
+    #[ignore = "root in a disposable VM"]
+    fn restore_does_not_follow_the_user_elsewhere() {
+        let (dir, docs, file) = home();
+        let vault = dir.path().join("quarantine");
+        let cfg = Config::default();
+        intervene(
+            &cfg,
+            &observed(&file),
+            CopyAction::Quarantine,
+            true,
+            7,
+            &vault,
+        )
+        .unwrap();
+        let id = fs::read_dir(&vault).unwrap().next().unwrap().unwrap();
+        let id = id.file_name().into_string().unwrap();
+        let root = dir.path().join("root");
+        fs::create_dir(&root).unwrap();
+        fs::rename(&docs, docs.with_extension("old")).unwrap();
+        symlink(&root, &docs).unwrap();
+        assert!(restore_from(&cfg, &vault, &id).is_err(), "symlink");
+        fs::remove_file(&docs).unwrap();
+        fs::create_dir(&docs).unwrap();
+        assert!(restore_from(&cfg, &vault, &id).is_err(), "root's directory");
+        give(&docs, ALICE);
+        symlink(root.join("sample"), &file).unwrap();
+        assert!(restore_from(&cfg, &vault, &id).is_err(), "symlink as name");
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        fs::remove_file(&file).unwrap();
+        restore_from(&cfg, &vault, &id).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"copy");
+    }
+
+    // The race the pin is for: after the walk the path leads elsewhere.
+    #[test]
+    #[ignore = "root in a disposable VM"]
+    fn a_pinned_directory_stays_the_one_that_was_checked() {
+        let (dir, docs, file) = home();
+        let f = observed(&file);
+        let before = f.closed_file.as_ref().unwrap().metadata().unwrap();
+        let (pin, users) = pin_dir(&docs, Some(ALICE)).unwrap();
+        assert!(users);
+        let root = dir.path().join("root");
+        fs::create_dir(&root).unwrap();
+        fs::write(root.join("sample"), b"root's").unwrap();
+        fs::rename(&docs, docs.with_extension("old")).unwrap();
+        symlink(&root, &docs).unwrap();
+        check_name(&pin, &f, &before).unwrap();
+        assert!(pin_dir(&docs, Some(ALICE)).is_err());
+        fs::rename(
+            docs.with_extension("old").join("sample"),
+            dir.path().join("x"),
+        )
+        .unwrap();
+        assert!(check_name(&pin, &f, &before).is_err());
+    }
+
+    #[test]
+    #[ignore = "root in a disposable VM"]
+    fn no_mount_below_a_user_directory_and_no_full_vault() {
+        let (_dir, docs, _) = home();
+        let target = CString::new(docs.as_os_str().as_bytes()).unwrap();
+        let fs_type = c"tmpfs".as_ptr();
+        let opts = c"uid=4711,size=1m".as_ptr().cast();
+        assert_eq!(
+            unsafe { libc::mount(fs_type, target.as_ptr(), fs_type, 0, opts) },
+            0
+        );
+        let walked = pin_dir(&docs, Some(ALICE)).map(|_| ());
+        let room = File::open(&docs).map(|d| (has_room(&d, 0), has_room(&d, 1 << 20)));
+        assert_eq!(unsafe { libc::umount(target.as_ptr()) }, 0);
+        assert!(format!("{:#}", walked.unwrap_err()).contains("mount inside"));
+        let (empty, full) = room.unwrap();
+        assert!(empty.unwrap() && !full.unwrap());
     }
 }

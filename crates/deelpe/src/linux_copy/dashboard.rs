@@ -277,7 +277,15 @@ mod tests {
         fs::write(&file, b"retained").unwrap();
         let vault = dir.path().join("quarantine");
         let cfg = Config::default();
-        intervene(&cfg, &observed(&file), CopyAction::Quarantine, 42, &vault).unwrap();
+        intervene(
+            &cfg,
+            &observed(&file),
+            CopyAction::Quarantine,
+            false,
+            42,
+            &vault,
+        )
+        .unwrap();
         let entry = inventory(&vault, String::new())
             .unwrap()
             .entries

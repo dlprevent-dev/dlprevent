@@ -284,6 +284,13 @@ fn config_wire_format() {
     let mut guarded = r.clone();
     guarded.linux_guard = Some(vec![]);
     guarded.linux_copy.action = deelpe_core::config::CopyAction::Quarantine;
+    // Stored and sent by central servers from before `user_dirs`.
+    let old_copy = serde_json::json!({"action": "quarantine", "exempt_processes": []});
+    assert_eq!(
+        serde_json::from_value::<deelpe_core::config::LinuxCopy>(old_copy).unwrap(),
+        guarded.linux_copy
+    );
+    guarded.linux_copy.user_dirs = true;
     let wire = serde_json::to_value(&guarded).unwrap();
     assert_eq!(wire["linux_guard"], serde_json::json!([]));
     #[derive(serde::Deserialize)]
