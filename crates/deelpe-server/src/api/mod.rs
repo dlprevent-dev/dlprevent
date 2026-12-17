@@ -746,7 +746,8 @@ mod tests {
                 send(&ui, m, &path, ("cookie", &c), body).await.status()
             }
         };
-        let lab = json!({"extends":"operator","mode":"block","tool_denylist":[" mcp__*__delete_* ","","mcp__*__delete_*"],"rate":60});
+        let lab = json!({"extends":"operator","mode":"block","tool_denylist":[" mcp__*__delete_* ","","mcp__*__delete_*"],"rate":60,
+            "text_rules":[{"name":"project","text":"blue house","direction":"both"}]});
         assert_eq!(
             status("POST", profile("lab"), "viewer", lab.clone()).await,
             StatusCode::FORBIDDEN
@@ -754,6 +755,36 @@ mod tests {
         let saved =
             response_json(send(&ui, "POST", &profile("lab"), cookie, lab.clone()).await).await;
         assert_eq!(saved["tool_denylist"], json!(["mcp__*__delete_*"]));
+        assert_eq!(saved["text_rules"][0]["action"], "flag");
+        let mut blocked = saved.clone();
+        blocked["text_rules"][0]["action"] = json!("block");
+        assert_eq!(
+            status("POST", profile("copy"), "admin", blocked.clone()).await,
+            StatusCode::BAD_REQUEST
+        );
+        let mut edited = blocked.clone();
+        edited["text_rules"][0]["text"] = json!("new phrase");
+        assert_eq!(
+            status("PUT", profile("lab"), "admin", edited).await,
+            StatusCode::BAD_REQUEST
+        );
+        for invalid in [
+            json!({"name":"bad:name","text":"test","direction":"input"}),
+            json!({"name":"ok","text":" ","direction":"input"}),
+            json!({"name":"ok","text":"x","direction":"invalid"}),
+            json!({"name":"ok","text":"x".repeat(201),"direction":"both"}),
+        ] {
+            assert_eq!(
+                status(
+                    "POST",
+                    profile("x"),
+                    "admin",
+                    json!({"text_rules":[invalid]})
+                )
+                .await,
+                StatusCode::BAD_REQUEST
+            );
+        }
         for (m, name, body) in [
             ("POST", "lab", lab.clone()),
             ("POST", "operator", json!({})),
@@ -844,6 +875,78 @@ mod tests {
         assert_eq!(view["hosts"][0]["in_force"], true);
         assert_eq!(view["hosts"][0]["online"], true);
 
+        let mut duplicate = lab.clone();
+        duplicate["extends"] = json!("lab");
+        assert_eq!(
+            status("PUT", profile("child"), "admin", duplicate).await,
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            status("PUT", profile("lab"), "admin", blocked.clone()).await,
+            StatusCode::OK
+        );
+        let only = json!({"report_only_rule":"text:project"});
+        assert_eq!(
+            status("PUT", profile("child"), "viewer", only.clone()).await,
+            StatusCode::FORBIDDEN
+        );
+        for invalid in ["text:missing", "rate_limited", "agent_x, agent_y"] {
+            assert_eq!(
+                status(
+                    "PUT",
+                    profile("child"),
+                    "admin",
+                    json!({"report_only_rule":invalid})
+                )
+                .await,
+                StatusCode::BAD_REQUEST
+            );
+        }
+        for _ in 0..2 {
+            assert_eq!(
+                status("PUT", profile("child"), "admin", only.clone()).await,
+                StatusCode::OK
+            );
+        }
+        let changed = report(runs(doc["version"].clone(), true)).await;
+        assert_eq!(changed["profiles"]["lab"], blocked);
+        assert_eq!(
+            changed["profiles"]["child"],
+            json!({"extends":"lab","report_only_rules":["text:project"]})
+        );
+        assert_eq!(
+            status("PUT", profile("lab"), "admin", only).await,
+            StatusCode::OK
+        );
+        let result = response_json(
+            send(
+                &ui,
+                "PUT",
+                &profile("lab"),
+                cookie,
+                json!({"report_only_rule":"agent_secret_path"}),
+            )
+            .await,
+        )
+        .await;
+        let mut expected = saved.clone();
+        expected["report_only_rules"] = json!(["agent_secret_path"]);
+        assert_eq!(result, expected);
+        let leaked: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_log WHERE detail::text LIKE '%blue house%'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(leaked, 0);
+        assert_eq!(
+            status("PUT", profile("lab"), "admin", saved.clone()).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            status("PUT", profile("child"), "admin", json!({"extends":"lab"})).await,
+            StatusCode::OK
+        );
         status("PUT", profile("other"), "admin", json!({"rate":5})).await;
         assert!(report(runs(doc["version"].clone(), true)).await.is_null());
         status("PUT", profile("lab"), "admin", json!({"rate":5})).await;

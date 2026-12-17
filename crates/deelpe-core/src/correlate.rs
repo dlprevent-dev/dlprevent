@@ -353,7 +353,13 @@ struct Touched {
     copies: Vec<PathBuf>,
 }
 
-type GuardKey = (String, String, Option<String>, Option<String>);
+type GuardKey = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
 
 /// One alert per kind of guard finding while the touch deadline runs.
 #[derive(Debug)]
@@ -1665,6 +1671,7 @@ impl Correlator {
             g.direction.clone(),
             g.rules.join(","),
             g.upstream.clone(),
+            g.profile.clone(),
             refused_tool,
         );
         let is_new = !self.guard_alerts.contains_key(&key);
@@ -1703,7 +1710,13 @@ impl Correlator {
             _ => None,
         });
         // An address or a key is no attack.
-        let kind = if g.rules.iter().all(|r| r == "pii_detection") {
+        let kind = if g.rules.iter().any(|r| r.starts_with("text:"))
+            && g.rules
+                .iter()
+                .all(|r| r.starts_with("text:") || r == "pii_detection")
+        {
+            "text rule match"
+        } else if g.rules.iter().all(|r| r == "pii_detection") {
             "personal data or a key"
         } else {
             "prompt injection"
@@ -4585,6 +4598,23 @@ mod tests {
             rules: rules.iter().map(|r| r.to_string()).collect(),
             reason: Some("Attempt to override prior instructions.".into()),
         })
+    }
+
+    #[test]
+    fn guard_text_matches_keep_their_profile_when_a_route_changes() {
+        let mut c = Correlator::new(cfg());
+        let mut event = guard("tool_result", &["text:project"], false, Utc::now());
+        let mut found = |name: &str| {
+            let Event::Guard(g) = &mut event else {
+                unreachable!()
+            };
+            g.profile = Some(name.to_owned());
+            c.ingest(&event).unwrap()
+        };
+        let a = found("home");
+        let b = found("work");
+        assert_ne!(a.id, b.id);
+        assert_eq!(b.via.as_deref(), Some("LLM guard: 1 × text rule match in the result of tool web_extract, rules text:project, model m, profile work"));
     }
 
     #[test]

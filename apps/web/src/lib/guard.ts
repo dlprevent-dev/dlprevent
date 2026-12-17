@@ -1,5 +1,10 @@
 /** Profiles of the LLM guard (`dlprevent-guard`), as `/api/guard` has them. */
+export interface TextRule {
+  name: string; text: string; direction: 'input' | 'output' | 'both'; action: 'flag' | 'block';
+}
+
 export interface GuardProfile {
+  text_rules?: TextRule[];
   extends?: string; mode?: 'flag' | 'block'; trust_user?: boolean; max_tokens?: number; rate?: number;
   tool_allowlist?: string[]; tool_denylist?: string[]; models?: string[]; upload_hosts?: string[]; report_only_rules?: string[];
 }
@@ -63,4 +68,44 @@ export function cleaned(a: GuardAssigned, h: GuardHost): GuardAssigned {
   const known = h.status?.routes.map((r) => r.route) ?? [];
   const routes = Object.fromEntries(Object.entries(a.routes).filter(([r, p]) => p && known.includes(r)));
   return a.default ? { default: a.default, routes } : { routes };
+}
+
+/** A copy or a change to what matches needs a fresh reporting phase. */
+export function savedRule(rule: TextRule, original: TextRule[]): boolean {
+  return original.some((r) => r.name === rule.name && r.direction === rule.direction && r.text === rule.text);
+}
+
+export function profileRules(profiles: GuardView['profiles'], name: string) {
+  const report = new Set<string>();
+  const text: TextRule[] = [];
+  const seen = new Set<string>();
+  while (Object.hasOwn(profiles, name) && !seen.has(name)) {
+    seen.add(name);
+    const p = profiles[name];
+    p.report_only_rules?.forEach((r) => report.add(r));
+    text.push(...(p.text_rules ?? []));
+    name = p.extends ?? '';
+  }
+  return { report, text };
+}
+
+// These findings happen outside the scan, so a profile exception cannot help.
+const fixed = new Set(['route_token_wrong', 'model_not_allowed', 'rate_limited', 'guard_scan_failed', 'tool_definition_changed', 'unscanned_content']);
+
+export function alertRules(rules: string): string[] {
+  return [...new Set(entries(rules).map((r) => r.startsWith('text:') ? r : r.replace(/:normalized$/, ''))
+    .filter((r) => /^(?:text:)?[\w-]{1,64}$/.test(r) && !fixed.has(r)))];
+}
+
+/** Never use a name in an old alert alone to choose a profile. A file on the
+ * host may even have the same name as an unrelated dashboard profile. */
+export function reportChoices(view: GuardView, agent: string, route: string | undefined, profile: string, rules: string) {
+  const host = view.hosts.find((h) => h.agent_id === agent);
+  const current = host?.status?.routes.find((r) => r.route === (route ?? null));
+  const assigned = (route && host?.assigned.routes[route]) || host?.assigned.default;
+  if (!host?.online || !host.status?.running || !host.status.managed || !host.in_force || host.status.error || current?.profile !== profile ||
+      assigned !== profile || !Object.hasOwn(view.profiles, profile)) return [];
+  const { report, text } = profileRules(view.profiles, profile);
+  return alertRules(rules).filter((rule) => !report.has(rule) &&
+    (!rule.startsWith('text:') || text.some((r) => `text:${r.name}` === rule && r.action === 'block')));
 }

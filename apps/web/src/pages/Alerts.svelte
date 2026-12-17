@@ -8,6 +8,8 @@
   import type { Alert, Insight, Reputation, ReputationView, Settings } from '../lib/types';
   import Icon from '../lib/Icon.svelte';
   import Investigation from '../lib/Investigation.svelte';
+  import GuardReport from '../lib/GuardReport.svelte';
+  import { alertRules, BUILT_IN } from '../lib/guard';
   import PageHead from '../lib/PageHead.svelte';
   import SearchBox from '../lib/SearchBox.svelte';
   import SortHeader from '../lib/SortHeader.svelte';
@@ -529,6 +531,9 @@
                   <span class="k">Seen</span><span>{g.count} ×, {g.refused ? `${g.refused} refused by the guard` : 'reported only, not refused'}</span>
                   <span class="k">Model</span><span class="mono">{g.model ?? 'unknown'}{#if g.route}<span class="muted">{' via '}{g.route}</span>{/if}</span>
                   {#if g.profile}<span class="k">Profile</span><span class="mono">{g.profile}</span>{/if}
+                  {#if admin && a.agent_id && g.profile && !Object.hasOwn(BUILT_IN, g.profile) && alertRules(g.rules).length}
+                    <GuardReport agent={a.agent_id} profile={g.profile} route={g.route} rules={g.rules} />
+                  {/if}
                   <span class="k">Text</span><span class="muted">Not kept: the guard passes on what it found and where, never the prompt or the answer.</span>
                 {:else}
                 {#if viaOf(a)}<span class="k">How</span><span>{viaOf(a)}</span>{/if}

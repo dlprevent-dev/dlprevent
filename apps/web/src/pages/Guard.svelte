@@ -3,7 +3,7 @@
   import { api } from '../lib/api';
   import { notify } from '../lib/session.svelte';
   import { ask } from '../lib/confirm.svelte';
-  import { BUILT_IN, RULES, cleaned, entries, guardState, type GuardAssigned, type GuardHost, type GuardProfile, type GuardView } from '../lib/guard';
+  import { BUILT_IN, RULES, cleaned, entries, guardState, profileRules, savedRule, type TextRule, type GuardAssigned, type GuardHost, type GuardProfile, type GuardView } from '../lib/guard';
   import Modal from '../lib/Modal.svelte';
   import Icon from '../lib/Icon.svelte';
   import PageHead from '../lib/PageHead.svelte';
@@ -40,7 +40,7 @@
   ];
   const modeLabel = (m?: string | null) => (m === 'block' ? 'Block' : m === 'flag' ? 'Report' : 'As on the host');
 
-  let editing = $state<{ name: string; isNew: boolean; extends: string; mode: string; trust: boolean; allow: string; deny: string; models: string; hosts: string; tokens: number | null; rate: number | null; report: string[]; more: string } | null>(null);
+  let editing = $state<{ name: string; isNew: boolean; extends: string; mode: string; trust: boolean; allow: string; deny: string; models: string; hosts: string; tokens: number | null; rate: number | null; report: string[]; more: string; text: TextRule[]; original: TextRule[] } | null>(null);
   let error = $state('');
   const lines = (l?: string[]) => (l ?? []).join('\n');
 
@@ -51,6 +51,8 @@
       name, isNew, extends: p.extends ?? '', mode: p.mode ?? '', trust: p.trust_user ?? false,
       allow: lines(p.tool_allowlist), deny: lines(p.tool_denylist), models: lines(p.models), hosts: lines(p.upload_hosts),
       tokens: p.max_tokens ?? null, rate: p.rate ?? null,
+      text: (p.text_rules ?? []).map((r) => ({ ...r, action: isNew ? 'flag' : r.action })),
+      original: isNew ? [] : (p.text_rules ?? []),
       report: (p.report_only_rules ?? []).filter((r) => known.includes(r)),
       more: lines(p.report_only_rules?.filter((r) => !known.includes(r))),
     };
@@ -58,15 +60,9 @@
 
   /// Rules the profile below already only reports: lists add up, so they
   /// cannot be taken back here.
-  const inherited = $derived.by(() => {
-    const out = new Set<string>();
-    let p = own[editing?.extends ?? ''];
-    for (let i = 0; p && i < 50; i++) {
-      p.report_only_rules?.forEach((r) => out.add(r));
-      p = own[p.extends ?? ''];
-    }
-    return out;
-  });
+  const parent = $derived(profileRules(own, editing?.extends ?? ''));
+  const inherited = $derived(parent.report);
+  const exceptions = $derived(new Set([...inherited, ...entries(editing?.more ?? '')]));
 
   async function save(e: Event) {
     e.preventDefault();
@@ -77,6 +73,7 @@
       max_tokens: f.tokens || undefined, rate: f.rate || undefined,
       tool_allowlist: entries(f.allow), tool_denylist: entries(f.deny), models: entries(f.models), upload_hosts: entries(f.hosts),
       report_only_rules: [...f.report, ...entries(f.more)],
+      text_rules: f.text.map((r) => ({ ...r, action: savedRule(r, f.original) ? r.action : 'flag' })),
     };
     try {
       await api(`/api/guard/profiles/${encodeURIComponent(f.name.trim())}`, { method: f.isNew ? 'POST' : 'PUT', body });
@@ -172,6 +169,7 @@
                 <td><strong>{name}</strong>
                   <div class="cell-2">{[
                     p.tool_allowlist?.length && `${p.tool_allowlist.length} allowed`, p.tool_denylist?.length && `${p.tool_denylist.length} denied`,
+                    p.text_rules?.length && `${p.text_rules.length} text rules`,
                     p.report_only_rules?.length && `${p.report_only_rules.length} only reported`, p.models?.length && `models: ${p.models.join(', ')}`, p.rate && `${p.rate} requests a minute`,
                   ].filter(Boolean).join(' · ')}</div></td>
                 <td>{p.extends ?? '–'}</td>
@@ -224,6 +222,43 @@
       </fieldset>
 
       <fieldset class="fset">
+        <legend>Text rules</legend>
+        <div class="hint">Matches part of the text, ignoring case. Punctuation is literal. Input includes tool results, output includes tool calls. Use a descriptive name for alerts. Keep secrets out of both fields.</div>
+        {#each parent.text as r}
+          <div class="small" style="margin-top:8px"><b>{r.name}</b> · {r.direction} · {exceptions.has(`text:${r.name}`) ? 'Report' : modeLabel(r.action)} · inherited from {editing.extends}</div>
+        {/each}
+        {#each editing.text as r, i}
+          {@const saved = savedRule(r, editing.original)}
+          {@const excepted = exceptions.has(`text:${r.name}`)}
+          <div class="text-rule">
+            <div class="row">
+              <div class="field"><label for="rn-{i}">Rule name</label><input id="rn-{i}" type="text" required maxlength="64" pattern="[A-Za-z0-9_\-]+" placeholder="project-name" bind:value={r.name} /></div>
+              <div class="field" style="flex:2"><label for="rt-{i}">Text to match</label><input id="rt-{i}" type="text" required maxlength="200" placeholder="Project Blue" bind:value={r.text} /></div>
+            </div>
+            <div class="toolbar" style="margin-bottom:0">
+              <select aria-label="Direction of rule {i+1}" bind:value={r.direction}>
+                <option value="both">Input and output</option><option value="input">Input</option><option value="output">Output</option>
+              </select>
+              <select aria-label="Action of rule {i+1}" disabled={!saved || excepted} value={saved && !excepted ? r.action : 'flag'}
+                onchange={(e) => r.action = e.currentTarget.value as TextRule['action']}>
+                <option value="flag">Report</option><option value="block">Block</option>
+              </select>
+              <span class="spacer"></span>
+              <button type="button" class="btn sm ghost danger" aria-label="Remove rule {i+1}" onclick={() => editing?.text.splice(i, 1)}><Icon name="trash" size={14} /> Remove</button>
+            </div>
+            {#if excepted}<div class="hint">An exception under “Rules that only report” keeps this rule in Report.</div>
+            {:else if !saved}<div class="hint">Save first, then reopen the profile to enable blocking.</div>{/if}
+          </div>
+        {/each}
+        <div class="toolbar" style="margin:12px 0 0">
+          <button type="button" class="btn sm" disabled={editing.text.length + parent.text.length >= 32}
+            onclick={() => editing?.text.push({ name: '', text: '', direction: 'both', action: 'flag' })}><Icon name="plus" size={14} /> Add text rule</button>
+          <span class="muted small">{editing.text.length + parent.text.length} / 32</span>
+        </div>
+        <div class="hint">New and edited rules start in Report. Blocking also requires the profile to run in Block mode.</div>
+      </fieldset>
+
+      <fieldset class="fset">
         <legend>Rules that only report</legend>
         <div class="hint" style="margin:0 0 10px">A ticked rule never blocks with this profile, it only raises an alert.</div>
         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:8px">
@@ -260,3 +295,9 @@
     {/snippet}
   </Modal>
 {/if}
+
+<style>
+  .text-rule { margin-top: 12px; padding: 12px; border: var(--rule); border-radius: 8px; }
+  .text-rule .field { margin-bottom: 8px; }
+  @media (max-width: 540px) { .text-rule .row { display: block; } }
+</style>
