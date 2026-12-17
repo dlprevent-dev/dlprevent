@@ -309,7 +309,7 @@ sudo apt install ./deelpe-server_<new>.deb && sudo systemctl restart deelpe-serv
 **Prebuilt Docker image.** Use the Compose file that supports
 `DEELPE_SERVER_IMAGE`. Set it in `.env` to
 `ghcr.io/dlprevent-dev/dlprevent:latest` or pin a published tag such as
-`ghcr.io/dlprevent-dev/dlprevent:v0.3.4`. Change a pinned tag for each
+`ghcr.io/dlprevent-dev/dlprevent:v0.3.5`. Change a pinned tag for each
 upgrade. Private packages require a registry login with read access.
 
 ```bash
@@ -1268,8 +1268,8 @@ outside all protected trees. The alert reason gives the outcome.
 
 **Include home directories** (`"user_dirs": true`) extends the action to
 directories that belong to a user. It is off by default, also after an
-upgrade, and needs an agent that knows the setting. Older agents ignore it
-and keep reporting.
+upgrade, and needs agent 0.3.5 or newer. Older agents ignore it and keep
+reporting.
 
 The copy has to belong to the same user as its directory. From the first
 directory that root does not control, every one down to the copy has to
@@ -1296,7 +1296,8 @@ group directories owned by root stay in place with an alert.
 
 `scripts/test-linux-copy.sh` verified this with an ordinary user on ARM64:
 Rocky Linux 9.9 and AlmaLinux 10.3 (SELinux enforcing, XFS, on Alma also with
-`/home` as its own volume) and Ubuntu 24.04 (ext4).
+`/home` as its own volume) and Ubuntu 24.04 (ext4). The 0.3.5 packages passed
+it on Rocky Linux 9.9 (RPM, ARM64 and x86-64) and Ubuntu 24.04 (deb, x86-64).
 
 Quarantine copies the data into `/var/lib/deelpe/quarantine/<entry>/`
 (root, 0700), syncs it and its JSON record before removing the original,
