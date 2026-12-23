@@ -203,8 +203,8 @@ fn addr(field: &str) -> Option<SocketAddr> {
         8 => IpAddr::from(Ipv4Addr::from(word(0)?)),
         32 => {
             let mut all = [0u8; 16];
-            for (i, part) in all.chunks_exact_mut(4).enumerate() {
-                part.copy_from_slice(&word(i)?);
+            for (i, part) in all.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                *part = word(i)?;
             }
             IpAddr::from(Ipv6Addr::from(all)).to_canonical()
         }
