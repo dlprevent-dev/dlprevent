@@ -51,8 +51,7 @@ stops every encrypted document and every photo.
 | macOS, file server | – | – |
 
 **Agents → (row)** shows under *Content rules* what a device checks. *not
-applied* means the platform cannot do it, or the agent is older than this
-feature.
+applied* means the platform cannot do it, or the agent is older than 0.3.7.
 
 - **Browser:** every upload and every paste, whatever folder the file is in.
   The file is opened with the rights of the browser's user. After 15 seconds

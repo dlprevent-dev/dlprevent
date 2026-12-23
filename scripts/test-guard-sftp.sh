@@ -114,7 +114,7 @@ sleep 2
 grep -qF "open refused: $dir/guard is guarded, SFTP from 10.77.2.7" /var/lib/deelpe/alerts.jsonl
 echo "  the alert names 10.77.2.7"
 if command -v ausearch >/dev/null; then
-    if ausearch -m avc -ts "$since" 2>/dev/null | grep -F 'comm="deelpe"'; then
+    if ausearch --input-logs -m avc -ts "$since" 2>/dev/null | grep -F 'comm="deelpe"'; then
         echo "SELinux refused the agent something" >&2
         exit 1
     fi
