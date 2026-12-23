@@ -112,17 +112,22 @@ impl Checker {
         };
         alert.at = copy.at;
         alert.user = name;
+        let told;
         {
             let mut s = self.state.blocking_lock();
-            let told = already_told(s.pending.iter().chain(&s.reported), &alert);
+            told = already_told(s.pending.iter().chain(&s.reported), &alert);
             if !quarantine && told {
                 return;
             }
             alert.id = s.corr.take_id();
         }
         if quarantine {
-            let note = crate::quarantine::capture(copy, &alert, &self.cfg, true)
-                .unwrap_or_else(|e| format!("copy left in place ({e:#})"));
+            let note = match crate::quarantine::capture(copy, &alert, &self.cfg, true) {
+                Ok(note) => note,
+                // It stays there, and every further write asks again.
+                Err(_) if told => return,
+                Err(e) => format!("copy left in place ({e:#})"),
+            };
             alert.reason = Some(format!("{} — {note}", alert.reason.unwrap_or_default()));
         }
         tracing::warn!("ALERT #{} {:?}", alert.id, alert.reason);
