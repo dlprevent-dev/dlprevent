@@ -309,7 +309,7 @@ sudo apt install ./deelpe-server_<new>.deb && sudo systemctl restart deelpe-serv
 **Prebuilt Docker image.** Use the Compose file that supports
 `DEELPE_SERVER_IMAGE`. Set it in `.env` to
 `ghcr.io/dlprevent-dev/dlprevent:latest` or pin a published tag such as
-`ghcr.io/dlprevent-dev/dlprevent:v0.3.5`. Change a pinned tag for each
+`ghcr.io/dlprevent-dev/dlprevent:v0.3.6`. Change a pinned tag for each
 upgrade. Private packages require a registry login with read access.
 
 ```bash
@@ -1017,7 +1017,11 @@ Run `sudo bash scripts/test-agent-vm.sh` on a fresh, disposable VM with
 the package installed and Python 3 available. It checks that a same-name
 copy generates a denied alert and survives under a legacy rule, a local TCP
 listener becomes unreachable to the reader, and a guarded open fails.
-The script restarts the service and writes temporary test policy. These
+It first runs `scripts/test-guard-sftp.sh`, which checks the SFTP exception
+against the VM's own sshd with two clients in network namespaces and creates
+two temporary accounts for it. On 2026-12-23 that passed on Ubuntu 24.04 and
+on Rocky Linux 9.9 with SELinux enforcing, both ARM64.
+The scripts restart the service and write temporary test policy. These
 results cover ARM64 and Rocky as the EL9 comparison. Repeat on x86-64 and
 on Red Hat Enterprise Linux itself before claiming those platforms.
 
@@ -1059,12 +1063,15 @@ file does not exist.
 
 ### RPM for Enterprise Linux 9
 
-Build the deb as above. On an EL9 builder of the same architecture with
+From 0.3.6 on, every release has the RPM for x86-64 and ARM64. It carries no
+GPG signature; compare it with `SHA256SUMS`, and sign it with your
+distribution key if you serve it from your own repository.
+
+To build it yourself, build the deb as above. On an EL9 builder of the same architecture with
 `rpm-build binutils cpio` installed, put the extracted
 `dist/deelpe-linux-arm64` or `dist/deelpe-linux-amd64` in the same checkout.
 Run `scripts/build-agent-rpm.sh` (optional argument is the release number,
 default 1). It checks the packaged binary byte for byte for dashboard updates.
-Sign the RPM with your distribution key before rollout.
 
 ```bash
 sudo dnf install ./dist/deelpe-0.2.0-1.el9.aarch64.rpm
@@ -1431,6 +1438,37 @@ policy. Removing enrollment releases central entries. Local edits go in
 ```json
 "guarded": [{ "path": "/root/.ssh", "processes": ["/usr/local/lib/hermes-agent/"] }]
 ```
+
+**Allow SFTP from** lets the clients you list through this guard, for a
+backup server or an admin's workstation: one IP or network (`10.0.5.0/24`,
+`2001:db8::/32`) per line, no names and no ports. Every other program and
+every other client stays refused, `scp -O`, `rsync` and `ssh host cat`
+included. Locally:
+
+```json
+"guarded": [{ "path": "/srv/payroll", "processes": [],
+  "exceptions": [{ "protocol": "sftp", "from": ["10.0.5.0/24"] }] }]
+```
+
+- To refuse SFTP only and leave other programs alone, name the fragments
+  `sftp-server` and `internal-sftp`.
+- An exception lifts the refusal of its own rule. Another guard over the same
+  folder still refuses.
+- The address is read from the connection of the SSH session, for OpenSSH as
+  Debian, Ubuntu and EL9 install it. If it cannot be told, the open is
+  refused. An address says where a connection comes from, not who it is:
+  behind NAT or a jump host all clients look the same, and root on the
+  machine gets around the guard.
+- The server's own addresses never count, not even inside a listed network.
+  Otherwise anyone with a shell there would come in by SFTP to the server
+  itself.
+- The guard refuses **opens**, so for all others uploads into the folder fail
+  as well as downloads. Listing, renaming and deleting are not covered.
+- Needs agent 0.3.6 or newer. An older one refuses the listed clients too, so
+  upgrade agents first.
+
+The alert of a refused SFTP open names the client: `open refused:
+/srv/payroll is guarded, SFTP from 192.168.1.9`.
 
 On Ubuntu 24.04 ARM64 we saved an empty-list guard in the dashboard and
 verified that `cat` failed. Disabling it restored access while a local

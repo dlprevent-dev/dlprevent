@@ -30,6 +30,9 @@ pub(super) struct RuleBody {
     windows_copy: Option<deelpe_core::config::CopyAction>,
     #[serde(default)]
     linux_guard: Option<Vec<String>>,
+    /// Left out, there are none: that refuses more, never less.
+    #[serde(default)]
+    linux_guard_exceptions: Vec<deelpe_core::config::GuardException>,
     #[serde(default = "d100")]
     hard_max_files: i32,
     #[serde(default = "d60")]
@@ -114,6 +117,11 @@ impl RuleBody {
                     "Remove blank guard entries and leading or trailing spaces",
                 ));
             }
+            for e in &self.linux_guard_exceptions {
+                e.validate().map_err(bad)?;
+            }
+        } else {
+            self.linux_guard_exceptions.clear();
         }
         if !self.enforce {
             self.linux_copy = Default::default();
@@ -156,8 +164,8 @@ pub(super) async fn create_rule(
 ) -> R<RuleRow> {
     b.validate()?;
     let row: RuleRow = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "INSERT INTO rules (name, path, scope, agent_id, source_id, allowed_groups, lockdown, strict, allow_destinations, enforce, hard_max_files, window_secs, ad_lock, enabled, linux_copy, linux_guard, windows_copy) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING {RULE_COLS}"
+        "INSERT INTO rules (name, path, scope, agent_id, source_id, allowed_groups, lockdown, strict, allow_destinations, enforce, hard_max_files, window_secs, ad_lock, enabled, linux_copy, linux_guard, windows_copy, linux_guard_exceptions) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18) RETURNING {RULE_COLS}"
     )))
     .bind(&b.name)
     .bind(&b.path)
@@ -181,6 +189,7 @@ pub(super) async fn create_rule(
     } else {
         deelpe_core::config::CopyAction::Report
     })))
+    .bind(sqlx::types::Json(&b.linux_guard_exceptions))
     .fetch_one(&st.pool)
     .await?;
     db::bump_generation(&st.pool).await?;
@@ -202,7 +211,7 @@ pub(super) async fn update_rule(
 ) -> R<RuleRow> {
     b.validate()?;
     let row: Option<RuleRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "UPDATE rules SET name = $2, path = $3, scope = $4, agent_id = $5, source_id = $6, allowed_groups = $7, lockdown = $8, strict = $9, allow_destinations = $10, enforce = $11, hard_max_files = $12, window_secs = $13, ad_lock = $14, enabled = $15, linux_copy = $16, linux_guard = $17, windows_copy = COALESCE($18, windows_copy), updated_at = now() \
+        "UPDATE rules SET name = $2, path = $3, scope = $4, agent_id = $5, source_id = $6, allowed_groups = $7, lockdown = $8, strict = $9, allow_destinations = $10, enforce = $11, hard_max_files = $12, window_secs = $13, ad_lock = $14, enabled = $15, linux_copy = $16, linux_guard = $17, windows_copy = COALESCE($18, windows_copy), linux_guard_exceptions = $19, updated_at = now() \
          WHERE id = $1 RETURNING {RULE_COLS}"
     )))
     .bind(id)
@@ -223,6 +232,7 @@ pub(super) async fn update_rule(
     .bind(sqlx::types::Json(&b.linux_copy))
     .bind(&b.linux_guard)
     .bind(b.windows_copy.map(sqlx::types::Json))
+    .bind(sqlx::types::Json(&b.linux_guard_exceptions))
     .fetch_optional(&st.pool)
     .await?;
     let row = row.ok_or_else(not_found)?;
@@ -274,6 +284,7 @@ mod tests {
             linux_copy: Default::default(),
             windows_copy: None,
             linux_guard: None,
+            linux_guard_exceptions: vec![],
             hard_max_files: 100,
             window_secs: 60,
             ad_lock: false,
@@ -305,6 +316,42 @@ mod tests {
             b.path = path.into();
             assert!(b.validate().is_err());
         }
+    }
+
+    #[test]
+    fn a_guard_exception_takes_addresses_and_networks_only() {
+        use deelpe_core::config::{GuardException, GuardProtocol};
+        let with = |protocol, from: &[&str]| {
+            let mut b = rule_body(false, false, &[]);
+            b.linux_guard = Some(vec![]);
+            b.linux_guard_exceptions = vec![GuardException {
+                protocol,
+                from: from.iter().map(|s| s.to_string()).collect(),
+            }];
+            b
+        };
+        let sftp = GuardProtocol::Sftp;
+        let mut b = with(sftp, &["10.0.5.7", "10.0.5.0/24", "2001:db8::/32"]);
+        assert!(b.validate().is_ok());
+        assert_eq!(b.linux_guard_exceptions.len(), 1);
+        for from in [
+            "backup.example.com",
+            "10.0.5.7:22",
+            "10.0.5.7:x",
+            "10.0.5.0/33",
+            " 10.0.5.7",
+            "",
+        ] {
+            assert!(with(sftp, &[from]).validate().is_err(), "{from:?}");
+        }
+        assert!(with(sftp, &[]).validate().is_err());
+        assert!(with(GuardProtocol::Unknown, &["10.0.5.7"])
+            .validate()
+            .is_err());
+        // Without the guard there is nothing to except from.
+        b.linux_guard = None;
+        assert!(b.validate().is_ok());
+        assert!(b.linux_guard_exceptions.is_empty());
     }
 
     #[test]

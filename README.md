@@ -234,7 +234,8 @@ can judge, and it stays the operator's responsibility.
   folders on Windows and Linux are reported or moved to quarantine. Only
   masked samples are stored. [What is checked where](docs/CONTENT.md).
 - **Linux open guard.** The [dashboard and local configuration](docs/INSTALL.md#guarded-folders)
-  can refuse file opens. A matching refusal in either policy wins.
+  can refuse file opens. A matching refusal in either policy wins. SFTP can stay open for
+  clients you name by IP or network (agent 0.3.6 or newer).
 - **AI agents (Linux).** Every tool call of a Hermes agent — tool, command,
   and the Telegram user who asked — goes into the agent's log, and an alert
   about one of its processes names the session and call behind it. A
@@ -288,7 +289,7 @@ never learned and always reported.
 For environments with file servers, NAS boxes and several workstations. One
 installation per customer, deliberately without tenants. The server runs in
 Docker or from an Ubuntu/Debian package. The Linux agent comes as a deb, or as
-an [RPM for EL9](docs/INSTALL.md#rpm-for-enterprise-linux-9) you build yourself.
+an [RPM for EL9](docs/INSTALL.md#rpm-for-enterprise-linux-9).
 See the [Linux VM results](docs/INSTALL.md#linux-vm-checks) for the tested
 kernels and architectures.
 

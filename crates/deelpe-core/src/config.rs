@@ -70,6 +70,57 @@ pub struct Guard {
     /// process or one of its ancestors carries one of them. Empty: refused
     /// for every program except this service.
     pub processes: Vec<String>,
+    /// Clients this guard lets through all the same. Lifts the refusal of
+    /// this guard only: any other one over the same file still refuses.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub exceptions: Vec<GuardException>,
+}
+
+/// Opens let through a guard because of who is at the other end of the
+/// connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuardException {
+    pub protocol: GuardProtocol,
+    /// Addresses and networks (CIDR), no names, no ports.
+    #[serde(default)]
+    pub from: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GuardProtocol {
+    Sftp,
+    /// From a newer central server. Lets nobody through, and does not cost
+    /// this agent the rest of its rules.
+    #[serde(other)]
+    Unknown,
+}
+
+impl GuardException {
+    /// Never without a known client.
+    pub fn covers_sftp(&self, client: Option<std::net::IpAddr>) -> bool {
+        self.protocol == GuardProtocol::Sftp && crate::allow::allows(&self.from, client, None)
+    }
+
+    /// Checked before it is stored, like [`crate::allow::validate`] — which
+    /// also takes names and ports, and neither can ever match here.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.protocol == GuardProtocol::Unknown {
+            return Err("An open guard exception knows the protocol sftp".into());
+        }
+        if self.from.is_empty() {
+            return Err("An open guard exception needs at least one address".into());
+        }
+        for e in &self.from {
+            crate::allow::validate(e)?;
+            if e.trim() != e || !matches!(crate::allow::as_net(e), Some((_, _, None))) {
+                return Err(format!(
+                    "'{e}' is not an IP or a network (10.0.0.0/8); names and ports do not work here"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Linux only. Old rules without an explicit action never remove files.

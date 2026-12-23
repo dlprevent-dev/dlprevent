@@ -834,6 +834,7 @@ async fn apply_central_config(
                     Some(deelpe_core::config::Guard {
                         path: r.path.clone().into(),
                         processes: r.linux_guard.clone()?,
+                        exceptions: r.linux_guard_exceptions.clone(),
                     })
                 })
                 .collect();
