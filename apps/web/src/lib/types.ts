@@ -14,6 +14,7 @@ export interface Rule {
   allowed_groups: string[]; lockdown: boolean; strict: boolean; allow_destinations: string[]; enforce: boolean;
   windows_copy: 'report' | 'quarantine' | 'delete';
   linux_guard: string[] | null;
+  linux_guard_exceptions: { protocol: 'sftp'; from: string[] }[];
   linux_copy: { action: 'report' | 'quarantine' | 'delete'; exempt_processes: string[]; user_dirs: boolean };
   hard_max_files: number; window_secs: number; ad_lock: boolean; enabled: boolean;
   created_at: string; updated_at: string;

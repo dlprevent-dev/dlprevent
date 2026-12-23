@@ -20,7 +20,9 @@
   let allowText = $state('');
   let guardEnabled = $state(false);
   let guardText = $state('');
+  let sftpText = $state('');
   const guardProcesses = $derived(guardText.split('\n').map(p => p.trim()).filter(Boolean));
+  const sftpFrom = $derived(sftpText.split(/[\n,;]+/).map(d => d.trim()).filter(Boolean));
   let copyExempt = $state('');
   /// The form only. The error from loading lives in `res.error`.
   let error = $state('');
@@ -74,6 +76,7 @@
     editing = r ? { ...r } : { name: '', path: '', scope: 'all', agent_id: null, source_id: null, allowed_groups: [], lockdown: false, strict: false, allow_destinations: [], enforce: false, hard_max_files: 100, window_secs: 60, ad_lock: false, enabled: true };
     guardEnabled = r?.linux_guard != null;
     guardText = (r?.linux_guard ?? []).join('\n');
+    sftpText = (r?.linux_guard_exceptions ?? []).flatMap((e) => e.from).join('\n');
     editing.windows_copy = r?.windows_copy ?? (r?.enforce ? 'delete' : 'report');
     editing.linux_copy = { action: 'report', exempt_processes: [], user_dirs: false, ...r?.linux_copy };
     copyExempt = editing.linux_copy.exempt_processes.join('\n');
@@ -138,6 +141,7 @@
     const body = {
       ...rule,
       linux_guard: guardEnabled ? guardProcesses : null,
+      linux_guard_exceptions: guardEnabled && sftpFrom.length ? [{ protocol: 'sftp', from: sftpFrom }] : [],
       linux_copy: { action: editing.linux_copy?.action ?? 'report', exempt_processes: copyExempt.split('\n').map(p => p.trim()).filter(Boolean), user_dirs: editing.linux_copy?.user_dirs ?? false },
       allowed_groups: editing.allowed_groups ?? [],
       allow_destinations: allowText.split(/[\n,;]+/).map((d) => d.trim()).filter(Boolean),
@@ -205,6 +209,7 @@
               {#if r.strict}<span class="badge bad"><Icon name="lock" size={11} /> Strict{r.enforce ? ' + enforce' : ''}</span>{/if}
               {#if r.strict && r.enforce}<div class="cell-2">Copies · Windows {r.windows_copy} · Linux {r.linux_copy.action}{r.linux_copy.user_dirs && r.linux_copy.action !== 'report' ? ' incl. home directories' : ''}</div>{/if}
               {#if r.linux_guard != null}<span class="badge warn">Linux open guard{r.linux_guard.length ? '' : ' · all programs'}</span>{/if}
+              {#if r.linux_guard_exceptions.length}<div class="cell-2">SFTP allowed from: {r.linux_guard_exceptions.flatMap((e) => e.from).join(', ')}</div>{/if}
               {#if r.lockdown}<span class="badge warn"><Icon name="lock" size={11} /> Lockdown</span>{/if}
               {#if r.ad_lock}<span class="badge warn">AD lock</span>{/if}
               {#if !r.lockdown && !r.ad_lock && !r.strict && r.linux_guard == null}<span class="muted">–</span>{/if}
@@ -344,8 +349,13 @@
             <textarea id="guard-processes" class="mono" rows="3" bind:value={guardText} placeholder="/usr/local/lib/hermes-agent/"></textarea>
             <div class="hint">One per line. Matches the reader or its ancestors. Any matching guard can refuse an open.</div>
             {#if !guardProcesses.length}
-              <strong class="error" role="alert">An empty process list refuses every program except the agent itself.</strong>
+              <strong class="error" role="alert">An empty process list refuses every program except the agent itself{sftpFrom.length ? ' and SFTP from the addresses below' : ''}.</strong>
             {/if}
+          </div>
+          <div class="field">
+            <label for="guard-sftp">Allow SFTP from</label>
+            <textarea id="guard-sftp" class="mono" rows="3" bind:value={sftpText} placeholder="10.0.5.7&#10;10.0.5.0/24"></textarea>
+            <div class="hint">One IP or network per line. Downloads and uploads over SFTP from these clients pass this guard; other programs stay refused. The server's own addresses never count. Older agents refuse these clients too.</div>
           </div>
         {/if}
       </fieldset>

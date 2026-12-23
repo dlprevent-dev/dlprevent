@@ -41,6 +41,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use deelpe_core::event::{Event, FileAction, FileEvent, ProcessRef};
 use deelpe_core::identity::ProcessIdentity;
+use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
@@ -100,6 +101,7 @@ fn listen(fan: OwnedFd, tx: mpsc::Sender<Event>) -> Result<()> {
     let fd = fan.as_raw_fd();
     let own = std::process::id();
     let mut ctx = Ctx::default();
+    let mut clients = super::client::Clients::default();
     let mut marked: HashMap<(u64, u64), PathBuf> = HashMap::new();
     let mut next_mark = Instant::now();
     let mut buf = vec![0u8; 16 * 1024];
@@ -156,14 +158,15 @@ fn listen(fan: OwnedFd, tx: mpsc::Sender<Event>) -> Result<()> {
             // alone — no open that could wait on ourselves.
             let path = readlink(&format!("/proc/self/fd/{}", efd.as_raw_fd()));
             let pid = meta.pid as u32;
+            let client = LazyCell::new(|| clients.sftp(pid));
             let deny = meta.mask & libc::FAN_OPEN_PERM != 0
                 && pid != own
                 && path
                     .as_deref()
-                    .is_some_and(|p| crate::filter::refuses(p, || chain(pid)));
+                    .is_some_and(|p| crate::filter::refuses(p, || chain(pid), || *client));
             // Who it was, before the answer: a refused `cat` exits at once,
-            // and afterwards `/proc/<pid>` is gone. Two readlinks, no open.
-            let who = deny.then(|| (readlink(&format!("/proc/{pid}/exe")), ppid_of(pid)));
+            // and afterwards `/proc/<pid>` is gone. Reads in `/proc` only.
+            let who = deny.then(|| (readlink(&format!("/proc/{pid}/exe")), ppid_of(pid), *client));
             respond(fd, efd.as_raw_fd(), !deny);
             drop(efd);
             if let (Some(who), Some(p)) = (who, path) {
@@ -171,10 +174,10 @@ fn listen(fan: OwnedFd, tx: mpsc::Sender<Event>) -> Result<()> {
             }
         }
         // Answered, all of them: now the slow part.
-        for (pid, (exe, ppid), path) in blocked {
+        for (pid, (exe, ppid, client), path) in blocked {
             tracing::warn!("open guard: refused {path} to PID {pid}");
             let process = name(&mut ctx, pid, exe, ppid);
-            let ev = Event::Blocked(FileEvent {
+            let file = FileEvent {
                 closed_file: None,
                 at: Utc::now(),
                 process,
@@ -184,8 +187,8 @@ fn listen(fan: OwnedFd, tx: mpsc::Sender<Event>) -> Result<()> {
                 inode: None,
                 nlink: None,
                 argv: None,
-            });
-            match tx.try_send(ev) {
+            };
+            match tx.try_send(Event::Blocked(file, client)) {
                 Ok(()) => {}
                 Err(mpsc::error::TrySendError::Full(_)) => crate::filter::note_dropped(),
                 Err(mpsc::error::TrySendError::Closed(_)) => return Ok(()),

@@ -11,6 +11,7 @@ if [[ -f /etc/redhat-release ]]; then
 fi
 systemctl is-active deelpe
 deelpe --version
+bash "$(dirname "$0")/test-guard-sftp.sh"
 dir=$(mktemp -d /srv/deelpe.XXXXXXXX)
 mkdir "$dir"/{strict,out,guard}
 echo example > "$dir/strict/sample"

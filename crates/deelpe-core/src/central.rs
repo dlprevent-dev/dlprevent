@@ -436,6 +436,10 @@ pub struct Rule {
     /// None disables the Linux open guard. Some([]) denies every program.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linux_guard: Option<Vec<String>>,
+    /// Clients the open guard lets through. An agent from before this field
+    /// refuses them too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub linux_guard_exceptions: Vec<crate::config::GuardException>,
     pub hard_max_files: u32,
     pub window_secs: u32,
     #[serde(default)]
