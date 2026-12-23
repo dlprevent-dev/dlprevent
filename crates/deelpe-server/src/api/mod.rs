@@ -327,6 +327,35 @@ mod tests {
             }
         }
 
+        // Content rules come from the core, not from a column list: what
+        // serde writes is what the dashboard gets.
+        use deelpe_core::content::{ContentFinding, ContentRule, Unscannable};
+        let rule = ContentRule::default();
+        let finding = ContentFinding {
+            rule_id: String::new(),
+            name: String::new(),
+            severity: rule.severity,
+            action: rule.action,
+            count: 1,
+            // Left out of the JSON when empty.
+            samples: vec!["****".into()],
+            unscannable: Some(Unscannable::Encrypted),
+        };
+        let from_core = [
+            ("ContentRule", serde_json::json!(rule)),
+            ("ContentFinding", serde_json::json!(finding)),
+        ];
+        for (iface, json) in &from_core {
+            let fields = ts_fields(&ts, iface);
+            assert!(!fields.is_empty(), "{iface}: no fields read");
+            for f in fields {
+                assert!(
+                    json.get(&f).is_some(),
+                    "types.ts expects {iface}.{f}, the API does not deliver it: {json}"
+                );
+            }
+        }
+
         // And no interface may be added on the quiet. What does not come
         // from a column list cannot be compared here — but at least somebody
         // should have decided that this is how it is. Without that
@@ -368,7 +397,9 @@ mod tests {
             .collect();
         for iface in declared {
             assert!(
-                checks.iter().any(|(c, _, _)| *c == iface) || exempt.contains(&iface),
+                checks.iter().any(|(c, _, _)| *c == iface)
+                    || from_core.iter().any(|(c, _)| *c == iface)
+                    || exempt.contains(&iface),
                 "types.ts erklaert {iface}, und nichts prueft es: entweder in `checks` aufnehmen oder in `exempt` mit Grund",
             );
         }
