@@ -132,6 +132,7 @@ fn learn_wire_format() {
         copy_to: None,
         sender_read_directly: false,
         upload_url: None,
+        content: Vec::new(),
         user: None,
     };
     l.judge(&a, true, t0);
@@ -166,6 +167,7 @@ fn response_wire_format() {
         copy_to: None,
         sender_read_directly: false,
         upload_url: None,
+        content: Vec::new(),
         user: None,
     };
     assert_eq!(
@@ -228,6 +230,7 @@ fn response_wire_format() {
         copy_to: None,
         sender_read_directly: false,
         upload_url: None,
+        content: Vec::new(),
         user: None,
     };
     // `via` is absent when it has no value (older log lines and clients stay valid).

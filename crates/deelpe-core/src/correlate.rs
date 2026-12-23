@@ -174,6 +174,10 @@ pub struct Alert {
     /// alert. Empty elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<crate::central::UserRef>,
+    /// The content rules the file or the pasted text hit. Absent without one,
+    /// so alerts look the way they did before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub content: Vec<crate::content::ContentFinding>,
 }
 
 /// Where the data went.
@@ -1071,6 +1075,7 @@ impl Correlator {
             copy_to: None,
             sender_read_directly: true,
             upload_url: None,
+            content: Vec::new(),
             user: None,
         };
         Some(if is_new {
@@ -1202,6 +1207,7 @@ impl Correlator {
             copy_to: if is_volume { None } else { Some(dest) },
             sender_read_directly: true,
             upload_url: None,
+            content: Vec::new(),
             user: None,
         };
         Some(if is_new {
@@ -1528,6 +1534,7 @@ impl Correlator {
             copy_to: None,
             sender_read_directly: ancestor.is_none() && t_read_by_none,
             upload_url: None,
+            content: Vec::new(),
             user: None,
         };
         Some(if is_new {
@@ -1772,6 +1779,7 @@ impl Correlator {
             copy_to: None,
             sender_read_directly: false,
             upload_url: None,
+            content: Vec::new(),
             user: None,
         };
         Some(if is_new {
@@ -1838,6 +1846,7 @@ impl Correlator {
             copy_to: None,
             sender_read_directly: false,
             upload_url: None,
+            content: Vec::new(),
             user: None,
         };
         Some(if is_new {
@@ -2640,6 +2649,7 @@ mod tests {
             copy_to: None,
             sender_read_directly: false,
             upload_url: None,
+            content: Vec::new(),
             user: None,
         }
     }

@@ -541,7 +541,7 @@ mod tests {
     use super::super::tests::Fixture;
     use super::super::{extract, Extracted};
     use super::*;
-    use crate::content::{Builtin, ContentRuleSpec, Matcher, Pattern};
+    use crate::content::{Builtin, ContentRule, Matcher, Pattern};
     use lopdf::{dictionary, Stream};
     use std::time::Duration;
 
@@ -602,11 +602,11 @@ mod tests {
             "BT /F1 12 Tf 50 700 Td (Card 4111 1111 1111 1111) Tj ET",
             "",
         ));
-        let rule = ContentRuleSpec {
+        let rule = ContentRule {
             id: "r".into(),
             name: "r".into(),
             patterns: vec![Pattern::Builtin(Builtin::CreditCard)],
-            min_matches: 1,
+            ..Default::default()
         };
         assert_eq!(Matcher::compile(&[rule]).unwrap().scan(&e.text)[0].count, 1);
     }

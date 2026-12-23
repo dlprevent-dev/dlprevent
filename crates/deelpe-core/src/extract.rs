@@ -14,8 +14,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use quick_xml::events::Event;
-use serde::{Deserialize, Serialize};
 use zip::result::ZipError;
+
+pub use crate::content::Unscannable as Reason;
 
 mod pdf;
 
@@ -50,26 +51,6 @@ pub struct Extracted {
     pub text: String,
     /// Why `text` is not all there is. `None`: the file was read completely.
     pub incomplete: Option<Reason>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
-#[serde(rename_all = "snake_case")]
-pub enum Reason {
-    #[error("too big")]
-    TooBig,
-    #[error("encrypted")]
-    Encrypted,
-    #[error("damaged")]
-    Corrupt,
-    #[error("unknown format")]
-    Unsupported,
-    #[error("took too long")]
-    Timeout,
-    #[error("not readable")]
-    Io,
-    /// A PDF without any text: a scan, usually.
-    #[error("no text, only a picture")]
-    NoTextLayer,
 }
 
 pub fn extract(path: &Path, limits: &Limits) -> Extracted {
@@ -378,7 +359,7 @@ fn number(v: String) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::content::{Builtin, ContentRuleSpec, Matcher, Pattern};
+    use crate::content::{Builtin, ContentRule, Matcher, Pattern};
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
@@ -423,11 +404,11 @@ pub(crate) mod tests {
     }
 
     fn hits(builtin: Builtin, text: &str) -> u32 {
-        let rule = ContentRuleSpec {
+        let rule = ContentRule {
             id: "r".into(),
             name: "r".into(),
             patterns: vec![Pattern::Builtin(builtin)],
-            min_matches: 1,
+            ..Default::default()
         };
         Matcher::compile(&[rule])
             .unwrap()

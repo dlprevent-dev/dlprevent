@@ -53,29 +53,147 @@ pub enum Builtin {
     SwissAhv,
 }
 
-/// What the matcher needs of a content rule.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ContentRuleSpec {
+/// What data looks like, wherever it lies, and what happens when it is about
+/// to leave. Made in the dashboard, handed to the agents with their config.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentRule {
+    #[serde(default)]
     pub id: String,
     pub name: String,
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub severity: Severity,
+    #[serde(default)]
+    pub action: ContentAction,
     pub patterns: Vec<Pattern>,
     /// The rule hits from this many matches on, over all its patterns.
     /// 0 counts as 1.
+    #[serde(default)]
     pub min_matches: u32,
+    /// A file that cannot be read completely counts as a hit.
+    #[serde(default)]
+    pub unscannable_matches: bool,
+    /// Empty: everywhere.
+    #[serde(default)]
+    pub applies_to: Vec<Egress>,
 }
 
+fn yes() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Severity {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+/// Weakest first: the strongest one wins when several rules hit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContentAction {
+    /// The agent's own log, no alert.
+    Monitor,
+    #[default]
+    Alert,
+    /// Refuse where that is possible before the first byte, elsewhere alert.
+    Block,
+    /// Take the copy away, elsewhere like `Block`.
+    Quarantine,
+}
+
+/// Where data leaves the machine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Egress {
+    /// Uploads and pastes in the browser.
+    Browser,
+    /// Copies to removable media, network drives and out of a protected folder.
+    Copy,
+}
+
+/// Why a file was not, or not completely, turned into text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
+#[serde(rename_all = "snake_case")]
+pub enum Unscannable {
+    #[error("too big")]
+    TooBig,
+    #[error("encrypted")]
+    Encrypted,
+    #[error("damaged")]
+    Corrupt,
+    #[error("unknown format")]
+    Unsupported,
+    #[error("took too long")]
+    Timeout,
+    #[error("not readable")]
+    Io,
+    /// A PDF without any text: a scan, usually.
+    #[error("no text, only a picture")]
+    NoTextLayer,
+}
+
+/// One rule that hit, as it goes onto the alert. No content, only a count
+/// and masked samples.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Finding {
+pub struct ContentFinding {
     pub rule_id: String,
+    pub name: String,
+    pub severity: Severity,
+    pub action: ContentAction,
     pub count: u32,
     /// Masked and distinct, at most three.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub samples: Vec<String>,
+    /// Set when the rule hit only because the file could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unscannable: Option<Unscannable>,
+}
+
+/// For the reason line of an alert: the rules, never the content.
+pub fn summary(findings: &[ContentFinding]) -> String {
+    let one = |f: &ContentFinding| match f.unscannable {
+        Some(why) => format!("\"{}\" (not scannable: {why})", f.name),
+        None => format!("\"{}\" (×{})", f.name, f.count),
+    };
+    let word = if findings.len() == 1 {
+        "content rule"
+    } else {
+        "content rules"
+    };
+    format!(
+        "{word} {}",
+        findings.iter().map(one).collect::<Vec<_>>().join(", ")
+    )
+}
+
+pub fn strongest(findings: &[ContentFinding]) -> Option<ContentAction> {
+    findings.iter().map(|f| f.action).max()
+}
+
+/// For [`crate::central::AgentConfig`]: a rule this build does not understand,
+/// say with a builtin from a newer server, is left out. Failing would cost the
+/// agent the whole answer, folder rules included.
+pub fn known_rules<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<ContentRule>, D::Error> {
+    let rules = Vec::<serde_json::Value>::deserialize(d)?;
+    Ok(rules
+        .into_iter()
+        .filter_map(|r| {
+            serde_json::from_value(r)
+                .map_err(|e| tracing::warn!("content rule not understood, left out: {e}"))
+                .ok()
+        })
+        .collect())
 }
 
 /// All content rules, compiled. Build once per configuration, not per text.
 #[derive(Debug)]
 pub struct Matcher {
-    rules: Vec<(String, u32)>,
+    rules: Vec<ContentRule>,
     /// Which patterns occur at all, in one pass over the text. Only those
     /// get a pass of their own for counting.
     set: RegexSet,
@@ -99,7 +217,7 @@ enum Check {
 }
 
 impl Matcher {
-    pub fn compile(rules: &[ContentRuleSpec]) -> Result<Matcher> {
+    pub fn compile(rules: &[ContentRule]) -> Result<Matcher> {
         let mut exprs = Vec::new();
         let mut patterns = Vec::new();
         for (i, rule) in rules.iter().enumerate() {
@@ -126,44 +244,79 @@ impl Matcher {
             .build()
             .map_err(|e| anyhow!("content rules taken together: {e}"))?;
         Ok(Matcher {
-            rules: rules
-                .iter()
-                .map(|r| (r.id.clone(), r.min_matches.max(1)))
-                .collect(),
+            rules: rules.to_vec(),
             set,
             patterns,
         })
     }
 
-    /// The rules that hit, in the order they were compiled.
+    /// What an agent applies at one egress point. One rule that does not
+    /// compile does not cost the others; the server refuses such a rule on
+    /// saving, so this is for the odd case.
+    pub fn for_egress(rules: &[ContentRule], egress: Egress) -> Matcher {
+        let here = |r: &&ContentRule| {
+            r.enabled && (r.applies_to.is_empty() || r.applies_to.contains(&egress))
+        };
+        let works = |r: &&ContentRule| {
+            let result = Matcher::compile(std::slice::from_ref(*r));
+            result
+                .map_err(|e| tracing::error!("not applied: {e:#}"))
+                .is_ok()
+        };
+        let rules: Vec<_> = rules.iter().filter(here).filter(works).cloned().collect();
+        Matcher::compile(&rules).unwrap_or_else(|e| {
+            tracing::error!("no content rule is applied: {e:#}");
+            Matcher {
+                rules: Vec::new(),
+                set: RegexSet::empty(),
+                patterns: Vec::new(),
+            }
+        })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.rules.is_empty()
+    }
+
+    pub fn scan(&self, text: &str) -> Vec<ContentFinding> {
+        self.check(text, None)
+    }
+
+    /// The rules that hit, in the order they were compiled. `unscannable`:
+    /// why `text` is not all of the file.
     // ponytail: no time limit in here. An operator's regex can be slow
     // (`.*x|y` on a long line); the caller has the budget.
-    pub fn scan(&self, text: &str) -> Vec<Finding> {
+    pub fn check(&self, text: &str, unscannable: Option<Unscannable>) -> Vec<ContentFinding> {
         let text = normalize(text);
-        let mut findings: Vec<Finding> = self
-            .rules
-            .iter()
-            .map(|(id, _)| Finding {
-                rule_id: id.clone(),
-                count: 0,
-                samples: Vec::new(),
-            })
-            .collect();
+        let mut found = vec![(0u32, Vec::new()); self.rules.len()];
         for i in self.set.matches(&text) {
             let pattern = &self.patterns[i];
-            let finding = &mut findings[pattern.rule];
+            let (count, samples) = &mut found[pattern.rule];
             pattern.each_match(&text, |hit| {
-                finding.count = finding.count.saturating_add(1);
-                if finding.samples.len() < MAX_SAMPLES {
+                *count = count.saturating_add(1);
+                if samples.len() < MAX_SAMPLES {
                     let sample = pattern.mask(hit);
-                    if !finding.samples.contains(&sample) {
-                        finding.samples.push(sample);
+                    if !samples.contains(&sample) {
+                        samples.push(sample);
                     }
                 }
             });
         }
-        let mut min = self.rules.iter().map(|(_, min)| *min);
-        findings.retain(|f| min.next().is_some_and(|min| f.count >= min));
+        let mut findings = Vec::new();
+        for (rule, (count, samples)) in self.rules.iter().zip(found) {
+            let hit = count >= rule.min_matches.max(1);
+            if hit || (rule.unscannable_matches && unscannable.is_some()) {
+                findings.push(ContentFinding {
+                    rule_id: rule.id.clone(),
+                    name: rule.name.clone(),
+                    severity: rule.severity,
+                    action: rule.action,
+                    count,
+                    samples,
+                    unscannable: unscannable.filter(|_| !hit),
+                });
+            }
+        }
         findings
     }
 }
@@ -419,12 +572,13 @@ fn iban(s: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn rule(patterns: Vec<Pattern>) -> ContentRuleSpec {
-        ContentRuleSpec {
+    fn rule(patterns: Vec<Pattern>) -> ContentRule {
+        ContentRule {
             id: "r7".into(),
             name: "Customer IDs".into(),
             patterns,
             min_matches: 1,
+            ..Default::default()
         }
     }
 
@@ -559,7 +713,7 @@ mod tests {
     fn a_rule_hits_from_min_matches_on() {
         let mut r = rule(vec![keyword("a1", false, false), regex("b[0-9]")]);
         r.min_matches = 3;
-        let other = ContentRuleSpec {
+        let other = ContentRule {
             id: "r8".into(),
             ..rule(vec![keyword("a1", false, false)])
         };
@@ -640,6 +794,77 @@ mod tests {
         assert!(Matcher::compile(&[rule(vec![])]).is_err());
         // Zero-length matches that the check above cannot see.
         assert_eq!(scan(regex(r"\b"), "ein Wort").0, 0);
+    }
+
+    #[test]
+    fn what_an_agent_applies_at_an_egress_point() {
+        let named = |id: &str, applies_to: Vec<Egress>, enabled| ContentRule {
+            id: id.into(),
+            enabled,
+            applies_to,
+            ..rule(vec![keyword("a1", false, false)])
+        };
+        let mut broken = named("broken", vec![], true);
+        broken.patterns = vec![regex("(")];
+        let rules = [
+            named("all", vec![], true),
+            broken,
+            named("copy", vec![Egress::Copy], true),
+            named("browser", vec![Egress::Browser], true),
+            named("off", vec![], false),
+        ];
+        let ids = |egress| {
+            let found = Matcher::for_egress(&rules, egress).scan("a1");
+            found.into_iter().map(|f| f.rule_id).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(Egress::Browser), ["all", "browser"]);
+        assert_eq!(ids(Egress::Copy), ["all", "copy"]);
+        assert!(Matcher::for_egress(&[], Egress::Copy).is_empty());
+    }
+
+    #[test]
+    fn unscannable_counts_where_the_rule_says_so() {
+        let mut strict = rule(vec![keyword("a1", false, false)]);
+        strict.min_matches = 2;
+        let lax = strict.clone();
+        strict.unscannable_matches = true;
+        strict.action = ContentAction::Block;
+        let m = Matcher::compile(&[lax, strict]).unwrap();
+        let why = Some(Unscannable::Encrypted);
+        let found = m.check("a1", why);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].count, found[0].unscannable), (1, why));
+        assert_eq!(
+            summary(&found),
+            "content rule \"Customer IDs\" (not scannable: encrypted)"
+        );
+        // Enough matches in the readable part: a hit like any other.
+        let found = m.check("a1 a1", why);
+        assert_eq!(
+            found.iter().map(|f| f.unscannable).collect::<Vec<_>>(),
+            [None, None]
+        );
+        assert_eq!(strongest(&found), Some(ContentAction::Block));
+        assert_eq!(
+            summary(&found),
+            "content rules \"Customer IDs\" (×2), \"Customer IDs\" (×2)"
+        );
+        assert!(m.check("", None).is_empty());
+    }
+
+    #[test]
+    fn the_wire_format() {
+        let json = r#"{"name":"IDs","patterns":[{"builtin":"cnic"},{"keyword":{"text":"x"}},{"regex":{"expr":"y"}}]}"#;
+        let r: ContentRule = serde_json::from_str(json).unwrap();
+        assert!(r.enabled && r.applies_to.is_empty() && r.action == ContentAction::Alert);
+        assert_eq!(
+            r.patterns,
+            [
+                Pattern::Builtin(Builtin::Cnic),
+                keyword("x", false, false),
+                regex("y")
+            ]
+        );
     }
 
     /// `cargo test --release -p deelpe-core content -- --ignored --nocapture`

@@ -29,6 +29,7 @@ mod agents;
 mod alerts;
 mod assist;
 mod audit;
+mod content_rules;
 pub(crate) mod guard;
 mod investigate;
 mod keys;
@@ -96,6 +97,15 @@ pub fn router(state: Shared, extra: Router<Shared>) -> Router {
         .route(
             "/api/rules/{id}",
             axum::routing::put(rules::update_rule).delete(rules::delete_rule),
+        )
+        .route(
+            "/api/content-rules",
+            get(content_rules::content_rules).post(content_rules::create),
+        )
+        .route("/api/content-rules/test", post(content_rules::test))
+        .route(
+            "/api/content-rules/{id}",
+            axum::routing::put(content_rules::update).delete(content_rules::delete),
         )
         .route("/api/guard", get(guard::guard))
         .route(
@@ -1013,6 +1023,174 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn content_rules_are_checked_saved_and_tried(pool: sqlx::PgPool) {
+        let admin = test_session(&pool, "admin").await;
+        let viewer = test_session(&pool, "viewer").await;
+        let ui = router(test_app(pool.clone()), Router::new());
+        let cookie = ("cookie", admin.as_str());
+        let generation = || async { db::agent_settings(&pool).await.unwrap().generation };
+        let rule = |patterns: serde_json::Value| json!({"name":" IDs ","min_matches":1,"action":"block","severity":"high","patterns":patterns});
+        let ids = rule(json!([{"builtin":"cnic"}]));
+
+        let before = generation().await;
+        let made = send(&ui, "POST", "/api/content-rules", cookie, ids.clone()).await;
+        assert_eq!(made.status(), StatusCode::OK);
+        let made = response_json(made).await;
+        assert_eq!(
+            (&made["name"], &made["action"]),
+            (&json!("IDs"), &json!("block"))
+        );
+        assert!(generation().await > before, "the agents have to hear of it");
+        let path = format!("/api/content-rules/{}", made["id"].as_str().unwrap());
+
+        for broken in [json!([{"regex":{"expr":"(open"}}]), json!([])] {
+            let r = send(
+                &ui,
+                "POST",
+                "/api/content-rules",
+                cookie,
+                rule(broken.clone()),
+            )
+            .await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+            let error = axum::body::to_bytes(r.into_body(), 4096).await.unwrap();
+            let error = String::from_utf8_lossy(&error).into_owned();
+            assert!(error.contains("IDs"), "names the rule: {error}");
+            let r = send(&ui, "PUT", &path, cookie, rule(broken)).await;
+            assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+        }
+        let mut off = ids.clone();
+        off["enabled"] = json!(false);
+        assert_eq!(
+            send(&ui, "PUT", &path, cookie, off).await.status(),
+            StatusCode::OK
+        );
+        let all = response_json(get(&ui, "/api/content-rules", &admin).await).await;
+        assert_eq!(
+            (all.as_array().unwrap().len(), &all[0]["enabled"]),
+            (1, &json!(false))
+        );
+        assert_eq!(all[0]["id"], made["id"]);
+
+        let trial = json!({"rule":ids,"text":"ID 35202-1234567-1"});
+        let found = send(
+            &ui,
+            "POST",
+            "/api/content-rules/test",
+            cookie,
+            trial.clone(),
+        )
+        .await;
+        let found = response_json(found).await;
+        assert_eq!(found[0]["count"], 1);
+        assert!(
+            !found.to_string().contains("35202-1234567-1"),
+            "masked: {found}"
+        );
+        let long = json!({"rule":ids,"text":"x".repeat((1 << 20) + 1)});
+        let r = send(&ui, "POST", "/api/content-rules/test", cookie, long).await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+        let other = ("cookie", viewer.as_str());
+        for (method, path) in [
+            ("POST", "/api/content-rules"),
+            ("POST", "/api/content-rules/test"),
+            ("DELETE", &*path),
+        ] {
+            let r = send(&ui, method, path, other, trial.clone()).await;
+            assert_eq!(r.status(), StatusCode::FORBIDDEN, "{method} {path}");
+        }
+        assert_eq!(
+            send(&ui, "DELETE", &path, cookie, json!(null))
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            send(&ui, "DELETE", &path, cookie, json!(null))
+                .await
+                .status(),
+            StatusCode::NOT_FOUND
+        );
+        let actions: Vec<String> = sqlx::query_scalar(
+            "SELECT action FROM audit_log WHERE action LIKE 'content_rule_%' ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            actions,
+            [
+                "content_rule_create",
+                "content_rule_update",
+                "content_rule_delete"
+            ]
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn workstations_get_the_content_rules_and_report_findings(pool: sqlx::PgPool) {
+        use crate::state::{PeerAddr, PeerCert};
+        let admin = test_session(&pool, "admin").await;
+        let st = test_app(pool.clone());
+        let ui = router(st.clone(), Router::new());
+        let cookie = ("cookie", admin.as_str());
+        for (name, enabled) in [("on", true), ("off", false)] {
+            let rule = json!({"name":name,"enabled":enabled,"min_matches":2,"patterns":[{"builtin":"iban"}]});
+            let r = send(&ui, "POST", "/api/content-rules", cookie, rule).await;
+            assert_eq!(r.status(), StatusCode::OK);
+        }
+        for (key, kind, expected) in [
+            ("a", "windows_client", 1),
+            ("b", "linux", 1),
+            ("c", "windows_server", 0),
+        ] {
+            sqlx::query(
+                "INSERT INTO agents (id,name,kind,version,cert_fingerprint,cert_not_after)
+                VALUES ($1,$2,$2,'test',$3,now()+interval '1 day')",
+            )
+            .bind(Uuid::new_v4())
+            .bind(kind)
+            .bind(key.repeat(64))
+            .execute(&pool)
+            .await
+            .unwrap();
+            let peer = crate::agent::router(st.clone())
+                .layer(Extension(PeerCert(key.repeat(64))))
+                .layer(Extension(PeerAddr("10.0.0.9:1".parse().unwrap())));
+            let report = |body| send(&peer, "POST", "/agent/report", ("x-test", "1"), body);
+            let config = response_json(report(json!({})).await).await["config"].clone();
+            let rules = config["content_rules"].as_array().map_or(0, Vec::len);
+            assert_eq!(rules, expected, "{kind}");
+            let known = json!({"generation": config["generation"]});
+            let again = response_json(report(known).await).await;
+            assert!(
+                again["config"].get("content_rules").is_none(),
+                "only on a change"
+            );
+        }
+        let peer = crate::agent::router(st)
+            .layer(Extension(PeerCert("a".repeat(64))))
+            .layer(Extension(PeerAddr("10.0.0.9:1".parse().unwrap())));
+        let alert = json!({"id":3,"at":Utc::now(),"pid":4,"identity":{"Unknown":{"path":"x.exe"}},
+            "files":["C:\\a.docx"],"remote":null,"remote_port":null,"bytes_out":0,"verdict":"denied",
+            "content":[{"rule_id":"r","name":"on","severity":"high","action":"block","count":2,"samples":["CH93 **** 57"]}]});
+        let r = send(
+            &peer,
+            "POST",
+            "/agent/report",
+            ("x-test", "1"),
+            json!({"alerts":[alert]}),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let list = response_json(get(&ui, "/api/alerts", &admin).await)
+            .await
+            .to_string();
+        assert!(list.contains("CH93 **** 57"), "{list}");
     }
 
     #[sqlx::test(migrations = "./migrations")]

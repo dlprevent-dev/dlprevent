@@ -511,6 +511,15 @@ pub struct AgentConfig {
     /// older agents keep reading the answer and ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<serde_json::Value>,
+    /// Content rules, all of them: which ones apply is decided at the egress
+    /// point. Sent and kept like `rules`; without any the answer looks byte
+    /// for byte as before.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::content::known_rules"
+    )]
+    pub content_rules: Vec<crate::content::ContentRule>,
 }
 
 /// What is to happen with the pair of an alert. Corresponds to the socket

@@ -479,6 +479,7 @@ mod tests {
             copy_to: None,
             sender_read_directly: false,
             upload_url: None,
+            content: Vec::new(),
             user: None,
         }
     }
@@ -745,6 +746,7 @@ mod tests {
 
         let upload = Alert {
             upload_url: Some("https://ai.example.com/v1".into()),
+            content: Vec::new(),
             ..base.clone()
         };
         assert_eq!(
