@@ -26,7 +26,7 @@ use deelpe_core::identity::ProcessIdentity;
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::mpsc;
@@ -135,6 +135,7 @@ impl Sensor for Fanotify {
 pub(super) struct Ctx {
     tainted: TaintTable,
     modified: std::collections::HashSet<(u32, (u64, u64))>,
+    opened: Opened,
     /// Binary → SHA-256, keyed by size and mtime as well: a swapped binary
     /// must not keep the identity of the one that was checked.
     hashes: HashMap<(PathBuf, u64, i64), String>,
@@ -148,9 +149,74 @@ impl Default for Ctx {
         Self {
             tainted: TaintTable::new(),
             modified: Default::default(),
+            opened: Default::default(),
             hashes: HashMap::new(),
             own: std::process::id(),
         }
+    }
+}
+
+type Inode = Option<(u64, u64)>;
+
+/// Protected files a process has opened and, as far as we heard, not read.
+///
+/// `cp` lets the kernel copy (`copy_file_range`), and the kernel reports the
+/// read of the source when that is over: often after the close of the copy.
+/// The correlator then sees a write of a process that touched nothing, and
+/// the copy is lost. On Debian 12 that was every second one (2026-12-23).
+///
+/// Opening alone still says nothing. But opening a protected file and closing
+/// a written one of the same name elsewhere is a copy.
+/// ponytail: a copy under a new name still depends on the order.
+#[derive(Default)]
+struct Opened(HashMap<u32, Vec<(PathBuf, Inode, Option<u32>)>>);
+
+impl Opened {
+    fn note(&mut self, pid: u32, path: &str, inode: Inode, nlink: Option<u32>) {
+        // Whoever walks the folder opens everything and copies nothing.
+        if self.0.len() >= 1024 {
+            self.0.clear();
+        }
+        let files = self.0.entry(pid).or_default();
+        if files.len() >= 64 {
+            files.remove(0);
+        }
+        files.push((path.into(), inode, nlink));
+    }
+
+    /// The read has been reported, or stands in for one. By name: that is
+    /// what the correlator compares too.
+    fn take(&mut self, pid: u32, path: &Path) -> Option<(PathBuf, Inode, Option<u32>)> {
+        let files = self.0.get_mut(&pid)?;
+        let i = files
+            .iter()
+            .rposition(|(p, ..)| p.file_name() == path.file_name())?;
+        let found = files.remove(i);
+        if files.is_empty() {
+            self.0.remove(&pid);
+        }
+        Some(found)
+    }
+
+    /// The read that has to go before this write.
+    fn read_before(&mut self, ev: &Event, wanted: impl Fn(&str) -> bool) -> Option<Event> {
+        let Event::File(f) = ev else { return None };
+        if f.action == FileAction::Open {
+            self.take(f.process.pid, &f.path);
+            return None;
+        }
+        if f.action != FileAction::Write || wanted(&f.path.to_string_lossy()) {
+            return None;
+        }
+        let (path, inode, nlink) = self.take(f.process.pid, &f.path)?;
+        Some(Event::File(FileEvent {
+            action: FileAction::Open,
+            path,
+            inode,
+            nlink,
+            closed_file: None,
+            ..f.clone()
+        }))
     }
 }
 
@@ -320,13 +386,16 @@ fn dispatch(ctx: &mut Ctx, buf: &[u8], tx: &mpsc::Sender<Event>) -> Result<bool>
         let Some(ev) = event(ctx, fd, meta.mask, meta.pid as u32) else {
             continue;
         };
-        match tx.try_send(ev) {
-            Ok(()) => {}
-            // The engine cannot keep up. Dropping one event beats blocking
-            // the read loop: a stalled reader overflows the kernel queue,
-            // and then a lot more goes missing.
-            Err(mpsc::error::TrySendError::Full(_)) => crate::filter::note_dropped(),
-            Err(mpsc::error::TrySendError::Closed(_)) => return Ok(false),
+        let read = ctx.opened.read_before(&ev, wanted);
+        for ev in read.into_iter().chain([ev]) {
+            match tx.try_send(ev) {
+                Ok(()) => {}
+                // The engine cannot keep up. Dropping one event beats blocking
+                // the read loop: a stalled reader overflows the kernel queue,
+                // and then a lot more goes missing.
+                Err(mpsc::error::TrySendError::Full(_)) => crate::filter::note_dropped(),
+                Err(mpsc::error::TrySendError::Closed(_)) => return Ok(false),
+            }
         }
     }
     Ok(true)
@@ -400,6 +469,12 @@ fn event(ctx: &mut Ctx, fd: OwnedFd, mask: u64, pid: u32) -> Option<Event> {
     // for removal on close, and only after an actual modification.
     let (inode, nlink) = stat_of(&fd);
     let key = inode.map(|i| (pid, i));
+    if mask & libc::FAN_OPEN != 0
+        && mask & (libc::FAN_ACCESS | libc::FAN_MODIFY) == 0
+        && wanted(&path)
+    {
+        ctx.opened.note(pid, &path, inode, nlink);
+    }
     if mask & libc::FAN_MODIFY != 0 {
         if let Some(k) = key {
             if ctx.modified.len() >= 8192 {
@@ -583,6 +658,50 @@ sysfs /sys sysfs ro,nosuid,nodev,noexec,relatime 0 0
 /dev/vda1 /etc/hosts ext4 rw,relatime 0 0
 //srv/GL /mnt/Meine\\040Freigabe cifs rw,relatime 0 0
 ";
+
+    /// The kernel names the source of a copy after the copy.
+    #[test]
+    fn a_copy_is_read_before_it_is_written() {
+        let event = |action, path: &str| {
+            Event::File(FileEvent {
+                closed_file: None,
+                at: Utc::now(),
+                process: ProcessRef {
+                    pid: 7,
+                    ppid: None,
+                    responsible: None,
+                    path: "/usr/bin/cp".into(),
+                    identity: ProcessIdentity::Unknown { path: "cp".into() },
+                },
+                path: path.into(),
+                action,
+                target: None,
+                inode: None,
+                nlink: None,
+                argv: None,
+            })
+        };
+        let gl = |p: &str| p.starts_with("/gl/");
+        let mut o = Opened::default();
+        o.note(7, "/gl/a.txt", Some((1, 2)), Some(1));
+        o.note(7, "/gl/b.txt", None, None);
+        assert!(o
+            .read_before(&event(FileAction::Write, "/x/other"), gl)
+            .is_none());
+        let Some(Event::File(f)) = o.read_before(&event(FileAction::Write, "/x/a.txt"), gl) else {
+            panic!("no read");
+        };
+        assert_eq!((f.path, f.action), ("/gl/a.txt".into(), FileAction::Open));
+        assert_eq!(f.inode, Some((1, 2)));
+        // Reported by the kernel in time: nothing to add.
+        assert!(o
+            .read_before(&event(FileAction::Open, "/gl/b.txt"), gl)
+            .is_none());
+        assert!(o
+            .read_before(&event(FileAction::Write, "/x/b.txt"), gl)
+            .is_none());
+        assert!(o.0.is_empty());
+    }
 
     #[test]
     fn only_real_filesystems_are_marked() {
