@@ -21,6 +21,8 @@ use deelpe_core::central::{AgentConfig, AgentStatus, Report, Rule, SensorHealth,
 use deelpe_core::config::{Config, CopyAction, Strict};
 use deelpe_core::content::{ContentRule, Egress};
 use deelpe_core::correlate::Correlator;
+#[cfg(windows)]
+use deelpe_core::correlate::{Outcome, Target};
 use deelpe_core::event::Event;
 use deelpe_core::extract::Inspector;
 use deelpe_core::learn::Learner;
@@ -79,6 +81,9 @@ struct Policy {
     connector: Arc<tokio::sync::RwLock<Config>>,
     /// The content rules, compiled for the browser connector.
     browser: Arc<tokio::sync::RwLock<Arc<Inspector>>>,
+    /// The same for copies.
+    #[cfg(windows)]
+    copies: Arc<tokio::sync::RwLock<Arc<Inspector>>>,
     state: Arc<Mutex<State>>,
 }
 
@@ -102,6 +107,11 @@ impl Policy {
                 &[],
                 Egress::Browser,
             )))),
+            #[cfg(windows)]
+            copies: Arc::new(tokio::sync::RwLock::new(Arc::new(Inspector::new(
+                &[],
+                Egress::Copy,
+            )))),
             state,
         }
     }
@@ -114,6 +124,8 @@ impl Policy {
     /// Adopt a ruleset version — everywhere.
     async fn adopt(&self, mut cfg: Config, content: &[ContentRule]) {
         *self.browser.write().await = Arc::new(Inspector::new(content, Egress::Browser));
+        #[cfg(windows)]
+        let copies = Inspector::new(content, Egress::Copy);
         // A protected folder is reachable under its 8.3 short name as well,
         // and event tracing reports whichever spelling the program opened.
         // Asked once per ruleset, never per event — see
@@ -136,25 +148,31 @@ impl Policy {
         });
         #[cfg(windows)]
         deelpe_sensors::windows::etw::PIN_WRITES.store(
-            cfg.strict
-                .iter()
-                .any(|r| r.enforce && r.windows_copy == Some(CopyAction::Quarantine)),
+            !copies.is_empty()
+                || cfg
+                    .strict
+                    .iter()
+                    .any(|r| r.enforce && r.windows_copy == Some(CopyAction::Quarantine)),
             std::sync::atomic::Ordering::Relaxed,
         );
+        #[cfg(windows)]
+        {
+            *self.copies.write().await = Arc::new(copies);
+        }
         *self.connector.write().await = cfg.clone();
         self.state.lock().await.corr.set_config(cfg);
     }
 }
 
-struct State {
-    corr: Correlator,
+pub(crate) struct State {
+    pub(crate) corr: Correlator,
     learner: Learner,
     /// Not yet accepted by the central. The central writes them over the
     /// `external_id`, so sending again does no harm.
-    pending: Vec<deelpe_core::correlate::Alert>,
+    pub(crate) pending: Vec<deelpe_core::correlate::Alert>,
     /// Already reported but still kept: a learn command names an alert id,
     /// and only the agent knows the pair behind it.
-    reported: Vec<deelpe_core::correlate::Alert>,
+    pub(crate) reported: Vec<deelpe_core::correlate::Alert>,
 }
 
 pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
@@ -301,6 +319,13 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
     let captures = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
     #[cfg(windows)]
     let live = policy.connector();
+    #[cfg(windows)]
+    let checker = crate::copies::Checker::new(
+        policy.copies.clone(),
+        policy.connector(),
+        state.clone(),
+        alerted.clone(),
+    );
     tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
             // The cage hangs off the touch, not off the finding: it has to
@@ -330,12 +355,35 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
             // A copy, not a reference: behind the `MutexGuard` lies a value,
             // and `&mut s.learner` is already holding it.
             let allow = s.corr.config().allow_processes.clone();
-            let Some((mut judged, _is_new)) =
-                deelpe_core::pipeline::judge(&mut s.learner, &allow, o, Utc::now())
-            else {
+            // Kept for the content rules, before the learning phase drops
+            // what it knows: Explorer copying out of the folder is nothing
+            // new, what it copies may be.
+            #[cfg(windows)]
+            let copied = match (&ev, &o) {
+                (Event::File(f), Outcome::New(a) | Outcome::Updated(a))
+                    if matches!(a.target(), Target::Volume(_) | Target::Copy(_))
+                        && !checker.rules.read().await.is_empty() =>
+                {
+                    Some((f.clone(), a.clone()))
+                }
+                _ => None,
+            };
+            let judged = deelpe_core::pipeline::judge(&mut s.learner, &allow, o, Utc::now());
+            let cfg = s.corr.config();
+            #[cfg(windows)]
+            if let Some((file, alert)) = copied {
+                let removed = judged.as_ref().is_some_and(|(j, _)| {
+                    deelpe_core::enforce::action_for(cfg, j.alert())
+                        == deelpe_core::enforce::Action::DeleteCopy
+                        && copy_action(cfg, j.alert()) != CopyAction::Report
+                });
+                if !removed {
+                    checker.queue(file, alert);
+                }
+            }
+            let Some((mut judged, _is_new)) = judged else {
                 continue;
             };
-            let cfg = s.corr.config();
             // ETW delivers a write while the writer may still be busy.
             // Never sleep or copy file contents under the correlator lock.
             #[cfg(windows)]
@@ -705,7 +753,7 @@ fn push_reported(s: &mut State, a: deelpe_core::correlate::Alert) {
 /// is appended. The user is looked up when the alert is filed, and a
 /// carry-forward arriving after the process has exited finds nobody — then
 /// the one the alert was first filed under stays.
-fn file_pending(s: &mut State, mut a: deelpe_core::correlate::Alert) {
+pub(crate) fn file_pending(s: &mut State, mut a: deelpe_core::correlate::Alert) {
     if a.user.is_none() {
         a.user = s
             .pending
@@ -876,57 +924,65 @@ impl deelpe_core::pipeline::Enforcer for EndpointEnforcer<'_> {
             CopyAction::Quarantine => {
                 #[cfg(windows)]
                 if let (Some(live), Event::File(file)) = (self.live, self.ev) {
-                    return crate::quarantine::capture(file, alert, live)
+                    return crate::quarantine::capture(file, alert, live, false)
                         .unwrap_or_else(|e| format!("copy left in place ({e:#})"));
                 }
                 return "copy left in place (quarantine busy or file handle unavailable)".into();
             }
             CopyAction::Delete => {}
         }
-        // Never delete anything in the protected folder itself: a mistake
-        // here would clear out the share.
-        match copied_file(self.ev).filter(|p| !self.cfg.is_watched(p)) {
+        match copied_file(self.ev) {
             None => "copy NOT deleted: unknown target".into(),
-            // Lock first, then delete. The permission change gets through
-            // even while the copier still holds the file open — the deletion
-            // does not. Without it the copy would lie there readable for up
-            // to ten seconds while `delete_copy_later` tries in vain.
-            Some(path) => {
-                // The spelling is not enough (pentest 8840/0004): through a
-                // junction a path outside can lead into the share. Lock and
-                // delete decide on where the file really lies, see `enforce`.
-                let cfg = self.cfg.clone();
-                let protected: crate::enforce::Protected =
-                    std::sync::Arc::new(move |p: &std::path::Path| cfg.is_watched(p));
-                use crate::enforce::Outcome;
-                let locked = match crate::enforce::lock_copy(path, &protected) {
-                    Ok(Outcome::Refused(real)) => {
-                        return format!(
-                            "copy NOT deleted: it leads into the protected folder ({})",
-                            real.display()
-                        )
-                    }
-                    Ok(Outcome::Gone) => return "copy already gone".into(),
-                    other => other,
-                };
-                match crate::enforce::delete_copy(path, &protected) {
-                    Ok(Outcome::Refused(real)) => format!(
-                        "copy NOT deleted: it leads into the protected folder ({})",
-                        real.display()
-                    ),
-                    Ok(Outcome::Gone) => "copy already gone".into(),
-                    Ok(Outcome::Done) => "copy deleted".into(),
-                    // The copier still holds the file open; keep trying in
-                    // the background. Until then nobody gets at it any more.
-                    Err(e) => {
-                        crate::enforce::delete_copy_later(path.to_path_buf(), protected);
-                        match locked {
-                            Ok(_) => format!("copy locked, deletion pending ({e})"),
-                            Err(le) => {
-                                format!("copy NOT deleted ({e}) and NOT locked ({le}), retrying")
-                            }
-                        }
-                    }
+            Some(path) => remove_copy(path, self.cfg),
+        }
+    }
+}
+
+/// Lock and delete a copy outside the protected folders. The answer is the
+/// note for the alert.
+pub(crate) fn remove_copy(path: &std::path::Path, cfg: &Config) -> String {
+    // Never delete anything in the protected folder itself: a mistake
+    // here would clear out the share.
+    if cfg.is_watched(path) {
+        return "copy NOT deleted: unknown target".into();
+    }
+    // Lock first, then delete. The permission change gets through
+    // even while the copier still holds the file open — the deletion
+    // does not. Without it the copy would lie there readable for up
+    // to ten seconds while `delete_copy_later` tries in vain.
+    //
+    // The spelling is not enough (pentest 8840/0004): through a
+    // junction a path outside can lead into the share. Lock and
+    // delete decide on where the file really lies, see `enforce`.
+    let cfg = cfg.clone();
+    let protected: crate::enforce::Protected =
+        std::sync::Arc::new(move |p: &std::path::Path| cfg.is_watched(p));
+    use crate::enforce::Outcome;
+    let locked = match crate::enforce::lock_copy(path, &protected) {
+        Ok(Outcome::Refused(real)) => {
+            return format!(
+                "copy NOT deleted: it leads into the protected folder ({})",
+                real.display()
+            )
+        }
+        Ok(Outcome::Gone) => return "copy already gone".into(),
+        other => other,
+    };
+    match crate::enforce::delete_copy(path, &protected) {
+        Ok(Outcome::Refused(real)) => format!(
+            "copy NOT deleted: it leads into the protected folder ({})",
+            real.display()
+        ),
+        Ok(Outcome::Gone) => "copy already gone".into(),
+        Ok(Outcome::Done) => "copy deleted".into(),
+        // The copier still holds the file open; keep trying in
+        // the background. Until then nobody gets at it any more.
+        Err(e) => {
+            crate::enforce::delete_copy_later(path.to_path_buf(), protected);
+            match locked {
+                Ok(_) => format!("copy locked, deletion pending ({e})"),
+                Err(le) => {
+                    format!("copy NOT deleted ({e}) and NOT locked ({le}), retrying")
                 }
             }
         }

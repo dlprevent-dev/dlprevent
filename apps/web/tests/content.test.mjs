@@ -25,6 +25,9 @@ test('content rules survive the form, and an alert shows what it hit', async () 
     const { interventionOf } = await server.ssrLoadModule('/src/lib/api.ts');
     const refused = { kind: 'endpoint', verdict: 'denied', reason: 'upload blocked before sending: content rule "Cards" (×12)' };
     assert.equal(interventionOf(refused).label, 'blocked');
+    const copy = (note) => interventionOf({ ...refused, reason: `copy matches content rule "Cards" (×12) — ${note}` }).label;
+    assert.equal(copy('copy quarantined (7-1)'), 'copy quarantined');
+    assert.equal(copy('copy left in place (requires NTFS)'), 'copy left in place');
   } finally {
     await server.close();
   }

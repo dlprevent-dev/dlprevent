@@ -40,6 +40,46 @@ pub fn of(_pid: u32) -> Option<UserRef> {
     None
 }
 
+/// The account a process runs under, to be lent for a file access. Outlives
+/// the process.
+#[cfg(windows)]
+pub struct User(std::os::windows::io::OwnedHandle);
+
+#[cfg(windows)]
+impl User {
+    pub fn of(pid: u32) -> std::io::Result<User> {
+        use std::os::windows::io::FromRawHandle;
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        use windows::Win32::Security::{TOKEN_DUPLICATE, TOKEN_QUERY};
+        use windows::Win32::System::Threading::{
+            OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
+            let mut token = HANDLE::default();
+            let got = OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token);
+            let _ = CloseHandle(process);
+            got?;
+            Ok(User(FromRawHandle::from_raw_handle(token.0)))
+        }
+    }
+
+    /// Run `f` as this user. Synchronous: nothing may switch threads inside.
+    pub fn lend<T>(&self, f: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Security::{ImpersonateLoggedOnUser, RevertToSelf};
+        unsafe { ImpersonateLoggedOnUser(HANDLE(self.0.as_raw_handle())) }?;
+        let out = f();
+        // The thread goes back to a pool. Carrying somebody else's identity
+        // into the next task is worse than a service that restarts.
+        if unsafe { RevertToSelf() }.is_err() {
+            std::process::abort();
+        }
+        out
+    }
+}
+
 /// Open `path` with the rights of the account process `pid` runs under.
 ///
 /// Never with our own: any program may ask at the browser's pipe, and
@@ -48,30 +88,7 @@ pub fn of(_pid: u32) -> Option<UserRef> {
 /// named in a share path. It also has none of the user's drive letters.
 #[cfg(windows)]
 pub fn open_as(pid: u32, path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::Security::{
-        ImpersonateLoggedOnUser, RevertToSelf, TOKEN_DUPLICATE, TOKEN_QUERY,
-    };
-    use windows::Win32::System::Threading::{
-        OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
-    unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
-        let mut token = HANDLE::default();
-        let got = OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token);
-        let _ = CloseHandle(process);
-        got?;
-        let lent = ImpersonateLoggedOnUser(token);
-        let _ = CloseHandle(token);
-        lent?;
-        let file = std::fs::File::open(path);
-        // The thread goes back to a pool. Carrying somebody else's identity
-        // into the next task is worse than a service that restarts.
-        if RevertToSelf().is_err() {
-            std::process::abort();
-        }
-        file
-    }
+    User::of(pid)?.lend(|| std::fs::File::open(path))
 }
 
 #[cfg(all(test, not(windows)))]

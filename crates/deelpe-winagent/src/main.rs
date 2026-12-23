@@ -29,6 +29,8 @@ mod bootstrap;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod config;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod copies;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod enforce;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod groups;
