@@ -10,6 +10,7 @@
 
 use deelpe_core::config::Guard;
 use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, Instant};
@@ -156,12 +157,18 @@ pub fn guarded() -> Vec<Guard> {
 
 /// Refuse this open? `chain` yields the command lines of the process and
 /// its ancestors; it is only asked for a path under a guard that names
-/// programs, because every call costs reads in `/proc`.
+/// programs, because every call costs reads in `/proc`. `client` yields the
+/// address of the SFTP client, `None` in any doubt; it is only asked when a
+/// guard with an exception is about to refuse.
 ///
 /// Fails open: a poisoned lock refuses nothing.
-pub fn refuses(path: &str, chain: impl FnOnce() -> Vec<String>) -> bool {
+pub fn refuses(
+    path: &str,
+    chain: impl FnOnce() -> Vec<String>,
+    client: impl FnOnce() -> Option<IpAddr>,
+) -> bool {
     let Ok(g) = GUARDED.read() else { return false };
-    refuse(&g, path, chain)
+    refuse(&g, path, chain, client)
 }
 
 /// Is this path under any guard? The listener asks before it opens a file
@@ -185,9 +192,15 @@ fn guard_of<'a>(list: &'a [(String, Guard)], path: &str) -> Option<&'a Guard> {
 }
 
 /// The verdict without the global list, for the tests.
-fn refuse(list: &[(String, Guard)], path: &str, chain: impl FnOnce() -> Vec<String>) -> bool {
+fn refuse(
+    list: &[(String, Guard)],
+    path: &str,
+    chain: impl FnOnce() -> Vec<String>,
+    client: impl FnOnce() -> Option<IpAddr>,
+) -> bool {
     let path = deelpe_core::path::norm(path);
     let commands = std::cell::LazyCell::new(chain);
+    let client = std::cell::LazyCell::new(client);
     // Neither a nested nor a duplicate central rule can relax a local deny.
     list.iter().any(|(base, g)| {
         deelpe_core::path::under_norm(&path, base)
@@ -197,6 +210,7 @@ fn refuse(list: &[(String, Guard)], path: &str, chain: impl FnOnce() -> Vec<Stri
                         .iter()
                         .any(|w| !w.is_empty() && cmd.contains(w.as_str()))
                 }))
+            && !g.exceptions.iter().any(|e| e.covers_sftp(*client))
     })
 }
 
@@ -263,6 +277,7 @@ impl TaintTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use deelpe_core::config::{GuardException, GuardProtocol};
 
     /// The filter compares **both** sides normalized. A difference in
     /// casing or a different separator must not cause a protected folder to
@@ -308,6 +323,11 @@ mod tests {
         assert!(t.is_empty());
     }
 
+    /// A guard without an exception never asks who the client is.
+    fn nobody() -> Option<IpAddr> {
+        panic!("no exception, no client")
+    }
+
     fn guards() -> Vec<(String, Guard)> {
         [
             ("/root/.ssh", vec!["hermes".to_string()]),
@@ -320,6 +340,7 @@ mod tests {
                 Guard {
                     path: p.into(),
                     processes,
+                    exceptions: vec![],
                 },
             )
         })
@@ -335,17 +356,22 @@ mod tests {
                 "/usr/bin/python3 /opt/hermes/gateway.py".to_string(),
             ]
         };
-        assert!(refuse(&g, "/root/.ssh/id_ed25519", hermes));
+        assert!(refuse(&g, "/root/.ssh/id_ed25519", hermes, nobody));
         assert!(
-            !refuse(&g, "/root/.ssh/id_ed25519", || vec![
-                "ssh host".into(),
-                "-bash".into()
-            ]),
+            !refuse(
+                &g,
+                "/root/.ssh/id_ed25519",
+                || vec!["ssh host".into(), "-bash".into()],
+                nobody
+            ),
             "the owner still reads"
         );
-        assert!(!refuse(&g, "/root/.sshx/a", || panic!(
-            "not guarded, no /proc reads"
-        )));
+        assert!(!refuse(
+            &g,
+            "/root/.sshx/a",
+            || panic!("not guarded, no /proc reads"),
+            nobody
+        ));
     }
 
     #[test]
@@ -357,18 +383,62 @@ mod tests {
         extra.0.push_str("/nested");
         g.push(extra);
         for cmd in ["hermes", "backup"] {
-            assert!(refuse(&g, "/root/.ssh/nested/key", || vec![cmd.into()]));
+            assert!(refuse(
+                &g,
+                "/root/.ssh/nested/key",
+                || vec![cmd.into()],
+                nobody
+            ));
         }
         g[0].1.processes.clear();
-        assert!(refuse(&g, "/root/.ssh/nested/key", || vec!["cat".into()]));
+        assert!(refuse(
+            &g,
+            "/root/.ssh/nested/key",
+            || vec!["cat".into()],
+            nobody
+        ));
     }
 
     #[test]
     fn a_guard_without_programs_refuses_everyone() {
-        assert!(refuse(&guards(), "/srv/vault/a.pdf", || panic!(
-            "nobody to ask about"
-        )));
-        assert!(!refuse(&[], "/srv/vault/a.pdf", Vec::new));
+        assert!(refuse(
+            &guards(),
+            "/srv/vault/a.pdf",
+            || panic!("nobody to ask about"),
+            nobody
+        ));
+        assert!(!refuse(&[], "/srv/vault/a.pdf", Vec::new, nobody));
+    }
+
+    #[test]
+    fn an_exception_lets_its_clients_through_its_own_guard_only() {
+        let from = |ip: &str| Some(ip.parse().unwrap());
+        let mut g = guards();
+        g[1].1.exceptions = vec![GuardException {
+            protocol: GuardProtocol::Sftp,
+            from: vec!["10.0.5.0/24".into(), "2001:db8::/32".into()],
+        }];
+        let file = "/srv/Vault/a.pdf";
+        for ip in ["10.0.5.7", "2001:db8::7"] {
+            assert!(!refuse(&g, file, Vec::new, || from(ip)), "{ip}");
+        }
+        for ip in ["10.0.6.7", "2001:db9::7"] {
+            assert!(refuse(&g, file, Vec::new, || from(ip)), "{ip}");
+        }
+        assert!(refuse(&g, file, Vec::new, || None), "client unknown");
+        // A second guard over the same folder knows no exception.
+        g.push((
+            g[1].0.clone(),
+            Guard {
+                exceptions: vec![],
+                ..g[1].1.clone()
+            },
+        ));
+        assert!(refuse(&g, file, Vec::new, || from("10.0.5.7")));
+        // Only from a newer server: nobody gets through.
+        g.pop();
+        g[1].1.exceptions[0].protocol = GuardProtocol::Unknown;
+        assert!(refuse(&g, file, Vec::new, || from("10.0.5.7")));
     }
 
     /// Flooding the table must not make the service grow.

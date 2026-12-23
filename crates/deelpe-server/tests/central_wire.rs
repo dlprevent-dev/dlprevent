@@ -208,6 +208,7 @@ fn config_wire_format() {
             linux_copy: Default::default(),
             windows_copy: None,
             linux_guard: None,
+            linux_guard_exceptions: vec![],
             hard_max_files: 100,
             window_secs: 60,
             ad_lock: false,
@@ -293,6 +294,21 @@ fn config_wire_format() {
     guarded.linux_copy.user_dirs = true;
     let wire = serde_json::to_value(&guarded).unwrap();
     assert_eq!(wire["linux_guard"], serde_json::json!([]));
+    assert!(wire.get("linux_guard_exceptions").is_none());
+    guarded.linux_guard_exceptions = serde_json::from_value(serde_json::json!([
+        {"protocol": "sftp", "from": ["10.0.5.0/24"]}
+    ]))
+    .unwrap();
+    let wire = serde_json::to_value(&guarded).unwrap();
+    assert_eq!(
+        wire["linux_guard_exceptions"],
+        serde_json::json!([{"protocol": "sftp", "from": ["10.0.5.0/24"]}])
+    );
+    // A protocol from a newer server must not cost this agent its rules.
+    let mut newer = wire.clone();
+    newer["linux_guard_exceptions"][0]["protocol"] = "smb".into();
+    let newer: Rule = serde_json::from_value(newer).unwrap();
+    assert!(!newer.linux_guard_exceptions[0].covers_sftp(Some("10.0.5.7".parse().unwrap())));
     #[derive(serde::Deserialize)]
     struct OldRule {
         path: String,

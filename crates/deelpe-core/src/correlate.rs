@@ -727,7 +727,7 @@ impl Correlator {
         // as "exfiltration out of the strict folder".
         let own = std::process::id();
         match ev {
-            Event::File(f) | Event::Blocked(f) if f.process.pid == own => return None,
+            Event::File(f) | Event::Blocked(f, _) if f.process.pid == own => return None,
             Event::Net(n) | Event::Refused(n) if n.pid == own => return None,
             _ => {}
         }
@@ -736,7 +736,7 @@ impl Correlator {
                 self.agent_file(f);
                 self.on_file(f)
             }
-            Event::Blocked(f) => self.on_blocked(f),
+            Event::Blocked(f, client) => self.on_blocked(f, *client),
             Event::Guard(g) => self.on_guard(g),
             Event::Agent(a) => {
                 self.agent_call(a);
@@ -1785,7 +1785,7 @@ impl Correlator {
     /// nothing left, so there is no touch and no target — but the attempt
     /// is the finding. One alert per process and guarded folder while the
     /// touch deadline runs; further refusals count up.
-    fn on_blocked(&mut self, f: &FileEvent) -> Option<Outcome> {
+    fn on_blocked(&mut self, f: &FileEvent, client: Option<IpAddr>) -> Option<Outcome> {
         self.remember_process(f);
         let folder = self
             .cfg
@@ -1833,7 +1833,14 @@ impl Correlator {
             via: self.with_agent(f.process.pid, Some(via)),
             last_at: if is_new { None } else { Some(f.at) },
             verdict: Verdict::Denied,
-            reason: Some(format!("open refused: {} is guarded", folder.display())),
+            // Not in `remote`: that is a destination, and nothing went there.
+            reason: Some(format!(
+                "open refused: {} is guarded{}",
+                folder.display(),
+                client
+                    .map(|ip| format!(", SFTP from {ip}"))
+                    .unwrap_or_default()
+            )),
             volume: None,
             copy_to: None,
             sender_read_directly: false,
@@ -4802,7 +4809,7 @@ mod tests {
     // --- Opens refused by the permission listener
 
     fn blocked(p: ProcessRef, path: &str, at: DateTime<Utc>) -> Event {
-        Event::Blocked(FileEvent {
+        let file = FileEvent {
             closed_file: None,
             at,
             process: p,
@@ -4812,7 +4819,8 @@ mod tests {
             inode: None,
             nlink: None,
             argv: None,
-        })
+        };
+        Event::Blocked(file, None)
     }
 
     #[test]
@@ -4821,6 +4829,7 @@ mod tests {
             guarded: vec![crate::config::Guard {
                 path: "/root/.ssh".into(),
                 processes: vec!["hermes".into()],
+                exceptions: vec![],
             }],
             ..cfg()
         });
@@ -4852,6 +4861,22 @@ mod tests {
             "{:?}",
             o2.via
         );
+        // Over SFTP the finding names the client, and not as a destination.
+        let Event::Blocked(f, _) = blocked(
+            proc_named(31, Some(11), "/usr/lib/openssh/sftp-server", "sftp-server"),
+            "/root/.ssh/config",
+            now,
+        ) else {
+            unreachable!()
+        };
+        let o3 = c
+            .ingest(&Event::Blocked(f, Some("192.168.1.9".parse().unwrap())))
+            .unwrap();
+        assert_eq!(
+            o3.reason.as_deref(),
+            Some("open refused: /root/.ssh is guarded, SFTP from 192.168.1.9")
+        );
+        assert_eq!(o3.remote, None);
         // A refusal is not a read: nobody is touched.
         assert!(c.ingest(&net(30, "cat", now)).is_none());
     }

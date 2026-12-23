@@ -228,7 +228,8 @@ can judge, and it stays the operator's responsibility.
   its original path or permanently delete the retained copy. Files stay on
   the agent. Offline requests wait for the agent to reconnect.
 - **Linux open guard.** The [dashboard and local configuration](docs/INSTALL.md#guarded-folders)
-  can refuse file opens. A matching refusal in either policy wins.
+  can refuse file opens. A matching refusal in either policy wins. SFTP can stay open for
+  clients you name by IP or network.
 - **AI agents (Linux).** Every tool call of a Hermes agent — tool, command,
   and the Telegram user who asked — goes into the agent's log, and an alert
   about one of its processes names the session and call behind it. A

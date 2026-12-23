@@ -112,8 +112,9 @@ pub enum Event {
     Mount(MountEvent),
     Exit(ExitEvent),
     /// An open the permission listener refused before the first byte
-    /// (`FAN_OPEN_PERM` on Linux). `action` is `Open`.
-    Blocked(FileEvent),
+    /// (`FAN_OPEN_PERM` on Linux). `action` is `Open`. With the client's
+    /// address if it came over SFTP.
+    Blocked(FileEvent, Option<IpAddr>),
     /// What an AI agent (Hermes) asked a tool to do.
     Agent(AgentEvent),
     /// A verdict of the LLM guard (dlprevent-guard) on what went between an

@@ -692,6 +692,7 @@ mod tests {
             linux_copy: sqlx::types::Json(Default::default()),
             windows_copy: sqlx::types::Json(deelpe_core::config::CopyAction::Delete),
             linux_guard: None,
+            linux_guard_exceptions: Default::default(),
             hard_max_files: 100,
             window_secs: 60,
             ad_lock: false,
