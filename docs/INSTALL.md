@@ -309,7 +309,7 @@ sudo apt install ./deelpe-server_<new>.deb && sudo systemctl restart deelpe-serv
 **Prebuilt Docker image.** Use the Compose file that supports
 `DEELPE_SERVER_IMAGE`. Set it in `.env` to
 `ghcr.io/dlprevent-dev/dlprevent:latest` or pin a published tag such as
-`ghcr.io/dlprevent-dev/dlprevent:v0.3.5`. Change a pinned tag for each
+`ghcr.io/dlprevent-dev/dlprevent:v0.3.6`. Change a pinned tag for each
 upgrade. Private packages require a registry login with read access.
 
 ```bash
@@ -1063,12 +1063,15 @@ file does not exist.
 
 ### RPM for Enterprise Linux 9
 
-Build the deb as above. On an EL9 builder of the same architecture with
+From 0.3.6 on, every release has the RPM for x86-64 and ARM64. It carries no
+GPG signature; compare it with `SHA256SUMS`, and sign it with your
+distribution key if you serve it from your own repository.
+
+To build it yourself, build the deb as above. On an EL9 builder of the same architecture with
 `rpm-build binutils cpio` installed, put the extracted
 `dist/deelpe-linux-arm64` or `dist/deelpe-linux-amd64` in the same checkout.
 Run `scripts/build-agent-rpm.sh` (optional argument is the release number,
 default 1). It checks the packaged binary byte for byte for dashboard updates.
-Sign the RPM with your distribution key before rollout.
 
 ```bash
 sudo dnf install ./dist/deelpe-0.2.0-1.el9.aarch64.rpm
@@ -1461,8 +1464,8 @@ included. Locally:
   itself.
 - The guard refuses **opens**, so for all others uploads into the folder fail
   as well as downloads. Listing, renaming and deleting are not covered.
-- An agent from before this field refuses the listed clients too. Upgrade
-  agents first.
+- Needs agent 0.3.6 or newer. An older one refuses the listed clients too, so
+  upgrade agents first.
 
 The alert of a refused SFTP open names the client: `open refused:
 /srv/payroll is guarded, SFTP from 192.168.1.9`.
