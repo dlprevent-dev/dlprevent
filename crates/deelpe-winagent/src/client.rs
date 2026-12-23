@@ -19,8 +19,10 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use deelpe_core::central::{AgentConfig, AgentStatus, Report, Rule, SensorHealth, API_VERSION};
 use deelpe_core::config::{Config, CopyAction, Strict};
+use deelpe_core::content::{ContentRule, Egress};
 use deelpe_core::correlate::Correlator;
 use deelpe_core::event::Event;
+use deelpe_core::extract::Inspector;
 use deelpe_core::learn::Learner;
 use deelpe_core::session::Session;
 use std::path::PathBuf;
@@ -75,6 +77,8 @@ struct Policy {
     /// state's: it must never wait on the correlator, which holds that one
     /// while it processes events.
     connector: Arc<tokio::sync::RwLock<Config>>,
+    /// The content rules, compiled for the browser connector.
+    browser: Arc<tokio::sync::RwLock<Arc<Inspector>>>,
     state: Arc<Mutex<State>>,
 }
 
@@ -94,6 +98,10 @@ impl Policy {
         });
         Self {
             connector: Arc::new(tokio::sync::RwLock::new(Config::default())),
+            browser: Arc::new(tokio::sync::RwLock::new(Arc::new(Inspector::new(
+                &[],
+                Egress::Browser,
+            )))),
             state,
         }
     }
@@ -104,7 +112,8 @@ impl Policy {
     }
 
     /// Adopt a ruleset version — everywhere.
-    async fn adopt(&self, mut cfg: Config) {
+    async fn adopt(&self, mut cfg: Config, content: &[ContentRule]) {
+        *self.browser.write().await = Arc::new(Inspector::new(content, Egress::Browser));
         // A protected folder is reachable under its 8.3 short name as well,
         // and event tracing reports whichever spelling the program opened.
         // Asked once per ruleset, never per event — see
@@ -243,10 +252,10 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
     // Chrome only ever at the hardwired `CHROME_PIPE_NAME`. Same verdict, same
     // alert channel — only the name on the door differs.
     for name in [crate::browser::PIPE_NAME, crate::browser::CHROME_PIPE_NAME] {
-        let policy = policy.connector();
+        let (policy, rules) = (policy.connector(), policy.browser.clone());
         let blocked_tx = blocked_tx.clone();
         tokio::spawn(async move {
-            if let Err(e) = crate::browser::serve(name, policy, blocked_tx).await {
+            if let Err(e) = crate::browser::serve(name, policy, rules, blocked_tx).await {
                 warn!("content analysis connector for pipe '{name}' stopped: {e:#}");
             }
         });
@@ -784,7 +793,7 @@ async fn apply(c: &AgentConfig, policy: &Policy, skipped: &mut Vec<String>) {
     // The kernel minifilter gets the strict folders reported in the main
     // loop, every round — not here: otherwise it would stand there without a
     // policy when it is loaded or reloaded after a ruleset adoption.
-    policy.adopt(cfg).await;
+    policy.adopt(cfg, &c.content_rules).await;
     // The browser enrollment tokens ride the config, not the one-time
     // installer: an operator pastes or clears them in the dashboard and the
     // change has to reach the registry here, at startup from the stored config
@@ -1136,7 +1145,19 @@ mod tests {
 
         let gl = std::path::PathBuf::from(GL_DIR);
         let cfg = Config::for_endpoint(vec![gl.clone()], Vec::new(), 0);
-        policy.adopt(cfg).await;
+        let rule = ContentRule {
+            name: "Budget".into(),
+            enabled: true,
+            patterns: vec![deelpe_core::content::Pattern::Keyword {
+                text: "budget".into(),
+                whole_word: false,
+                case_sensitive: false,
+            }],
+            ..Default::default()
+        };
+        assert!(policy.browser.read().await.is_empty());
+        policy.adopt(cfg, &[rule]).await;
+        assert!(!policy.browser.read().await.is_empty());
 
         // 1. The sensor lets the folder's events through -- and only those.
         assert!(

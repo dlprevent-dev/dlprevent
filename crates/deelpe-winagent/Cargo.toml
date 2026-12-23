@@ -10,7 +10,7 @@ name = "deelpe-winagent"
 path = "src/main.rs"
 
 [dependencies]
-deelpe-core = { path = "../deelpe-core", features = ["net"] }
+deelpe-core = { path = "../deelpe-core", features = ["net", "extract"] }
 deelpe-sensors = { path = "../deelpe-sensors" }
 anyhow.workspace = true
 serde.workspace = true

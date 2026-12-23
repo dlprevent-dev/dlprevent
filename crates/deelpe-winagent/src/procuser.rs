@@ -40,6 +40,45 @@ pub fn of(_pid: u32) -> Option<UserRef> {
     None
 }
 
+/// Open `path` with the rights of the account process `pid` runs under.
+///
+/// Never with our own: any program may ask at the browser's pipe, and
+/// LocalSystem would open every file on the machine for it (the verdict would
+/// tell what is inside) and send the machine's credentials to every server
+/// named in a share path. It also has none of the user's drive letters.
+#[cfg(windows)]
+pub fn open_as(pid: u32, path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Security::{
+        ImpersonateLoggedOnUser, RevertToSelf, TOKEN_DUPLICATE, TOKEN_QUERY,
+    };
+    use windows::Win32::System::Threading::{
+        OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)?;
+        let mut token = HANDLE::default();
+        let got = OpenProcessToken(process, TOKEN_QUERY | TOKEN_DUPLICATE, &mut token);
+        let _ = CloseHandle(process);
+        got?;
+        let lent = ImpersonateLoggedOnUser(token);
+        let _ = CloseHandle(token);
+        lent?;
+        let file = std::fs::File::open(path);
+        // The thread goes back to a pool. Carrying somebody else's identity
+        // into the next task is worse than a service that restarts.
+        if RevertToSelf().is_err() {
+            std::process::abort();
+        }
+        file
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+pub fn open_as(_pid: u32, path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::open(path)
+}
+
 /// Hand the SID of `process`'s token to `f`. The SID lives in a buffer
 /// that is gone afterwards, hence the closure.
 #[cfg(windows)]

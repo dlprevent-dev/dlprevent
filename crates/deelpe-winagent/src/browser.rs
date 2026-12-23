@@ -25,7 +25,11 @@ use anyhow::Result;
 use anyhow::Context;
 use chrono::{DateTime, Utc};
 use deelpe_core::config::Config;
+#[cfg(any(windows, test))]
+use deelpe_core::content::Unscannable;
+use deelpe_core::content::{strongest, summary, ContentAction, ContentFinding};
 use deelpe_core::correlate::Alert;
+use deelpe_core::extract::Inspector;
 use deelpe_core::identity::ProcessIdentity;
 use deelpe_core::learn::Verdict;
 use std::path::{Path, PathBuf};
@@ -51,16 +55,25 @@ const ACTION_BLOCK: u64 = 3;
 /// `Result.Status`
 const STATUS_SUCCESS: u64 = 1;
 
-/// This is how much a single message takes. On a paste the whole text is in
-/// it, not just a path — hence generous. The pipe runs in message mode: what
-/// does not fit into the buffer does not arrive half, it does not arrive at
-/// all, and that would be a silent failure.
-const MAX_MESSAGE: usize = 4 * 1024 * 1024;
+/// The pipe's buffer. Longer messages arrive all the same, in pieces.
+#[cfg(windows)]
+const PIPE_BUFFER: u32 = 4 * 1024 * 1024;
+
+/// This is how much of a message we keep: 20 MB of pasted text, as much as
+/// the content check reads of a file, plus what stands around it. The rest is
+/// read and dropped, and the text counts as not fully checked.
+const MAX_MESSAGE: usize = 20 * 1024 * 1024 + 64 * 1024;
+
+/// How long the browser waits for the content check. Firefox gives up after
+/// 30 s and then lets everything through, so the answer has to come before.
+/// ponytail: one request at a time per connection. A browser that queues
+/// many slow files behind one connection can still run into its own timeout.
+const INSPECT_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
 /// This is how long the destination URL may get. It comes out of a browser's
 /// address bar, so from outside, and it ends up in an alert, in the central
 /// and in a table cell of the dashboard. A destination nobody can read any
-/// more is not a better report — and the message may be four megabytes large.
+/// more is not a better report — and the message may be megabytes large.
 /// 2048 is the limit browsers and servers keep to as well; the hostname is at
 /// the front and stays in.
 const MAX_URL: usize = 2048;
@@ -81,11 +94,14 @@ const MAX_URL: usize = 2048;
 struct Reader<'a> {
     b: &'a [u8],
     i: usize,
+    /// The end of the message was dropped, see [`MAX_MESSAGE`]: a field that
+    /// points past the end yields what is there.
+    cut: bool,
 }
 
 impl<'a> Reader<'a> {
-    fn new(b: &'a [u8]) -> Self {
-        Self { b, i: 0 }
+    fn new(b: &'a [u8], cut: bool) -> Self {
+        Self { b, i: 0, cut }
     }
 
     fn done(&self) -> bool {
@@ -107,7 +123,10 @@ impl<'a> Reader<'a> {
 
     fn bytes(&mut self) -> Option<&'a [u8]> {
         let len = usize::try_from(self.varint()?).ok()?;
-        let end = self.i.checked_add(len)?;
+        let mut end = self.i.checked_add(len)?;
+        if self.cut {
+            end = end.min(self.b.len());
+        }
         let out = self.b.get(self.i..end)?;
         self.i = end;
         Some(out)
@@ -161,6 +180,17 @@ fn put_varint_field(out: &mut Vec<u8>, field: u64, v: u64) {
     put_varint(out, v);
 }
 
+/// Pasted text. In memory until the verdict, and in no log: `Debug` shows only
+/// the length.
+#[derive(Default, PartialEq, Eq)]
+pub struct Pasted(pub String);
+
+impl std::fmt::Debug for Pasted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} bytes", self.0.len())
+    }
+}
+
 /// What the browser asks us.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Request {
@@ -173,10 +203,9 @@ pub struct Request {
     pub url: Option<String>,
     /// On an upload the path of the file; empty on a paste.
     pub file_path: Option<PathBuf>,
-    /// On a paste the content itself is in the request. We only remember
-    /// **that** it was text — keeping the text would mean storing the user's
-    /// clipboard contents.
-    pub has_text: bool,
+    /// On a paste the content itself is in the request. It is checked against
+    /// the content rules and dropped with the request, never stored or sent.
+    pub text: Option<Pasted>,
 }
 
 /// What arrives on the pipe.
@@ -195,15 +224,33 @@ pub enum Incoming {
     Note,
 }
 
-/// Read `ChromeToAgent`. `None` means: not readable.
-pub fn parse_message(buf: &[u8]) -> Option<Incoming> {
-    let mut r = Reader::new(buf);
+/// How long the message that starts like this is in total. `None`: the start
+/// does not say (yet).
+///
+/// Tokio reads a pipe 4 KB at a time and hands over a longer message in
+/// pieces without marking the end. The envelope says it: it is one field, and
+/// that field carries its length.
+#[cfg(any(windows, test))]
+fn announced(start: &[u8]) -> Option<usize> {
+    let mut r = Reader::new(start, false);
+    let (_, wire) = r.key()?;
+    if wire != 2 {
+        return None;
+    }
+    let len = usize::try_from(r.varint()?).ok()?;
+    r.i.checked_add(len)
+}
+
+/// Read `ChromeToAgent`. `None` means: not readable. `cut`: the end of the
+/// message is missing.
+pub fn parse_message(buf: &[u8], cut: bool) -> Option<Incoming> {
+    let mut r = Reader::new(buf, cut);
     let mut out = None;
     while !r.done() {
         let (field, wire) = r.key()?;
         match (field, wire) {
             // ChromeToAgent.request = 1
-            (1, 2) => out = Some(Incoming::Ask(parse_request(r.bytes()?)?)),
+            (1, 2) => out = Some(Incoming::Ask(parse_request(r.bytes()?, cut)?)),
             // ack = 2, cancel = 3
             (2, 2) | (3, 2) => {
                 r.bytes()?;
@@ -216,9 +263,15 @@ pub fn parse_message(buf: &[u8]) -> Option<Incoming> {
 }
 
 /// Read the inner `ContentAnalysisRequest`.
-fn parse_request(buf: &[u8]) -> Option<Request> {
-    let mut r = Reader::new(buf);
+fn parse_request(buf: &[u8], cut: bool) -> Option<Request> {
     let mut req = Request::default();
+    // What stands before the cut counts: without an answer the browser would
+    // let the oversized paste through.
+    (read_request(buf, cut, &mut req).is_some() || cut).then_some(req)
+}
+
+fn read_request(buf: &[u8], cut: bool, req: &mut Request) -> Option<()> {
+    let mut r = Reader::new(buf, cut);
     while !r.done() {
         let (field, wire) = r.key()?;
         match (field, wire) {
@@ -228,7 +281,7 @@ fn parse_request(buf: &[u8]) -> Option<Request> {
             (9, 0) => req.connector = r.varint()?,
             // request_data = 10 (ContentMetaData), url = 1 inside it
             (10, 2) => {
-                let mut inner = Reader::new(r.bytes()?);
+                let mut inner = Reader::new(r.bytes()?, cut);
                 while !inner.done() {
                     let (f, w) = inner.key()?;
                     match (f, w) {
@@ -247,8 +300,8 @@ fn parse_request(buf: &[u8]) -> Option<Request> {
             }
             // content_data is a oneof: text_content = 13, file_path = 14
             (13, 2) => {
-                r.bytes()?;
-                req.has_text = true;
+                let text = String::from_utf8_lossy(r.bytes()?).into_owned();
+                req.text = Some(Pasted(text));
             }
             (14, 2) => {
                 req.file_path = Some(PathBuf::from(
@@ -258,7 +311,7 @@ fn parse_request(buf: &[u8]) -> Option<Request> {
             _ => r.skip(wire)?,
         }
     }
-    Some(req)
+    Some(())
 }
 
 /// Build the `ContentAnalysisResponse`.
@@ -449,6 +502,75 @@ pub fn verdict(cfg: &Config, req: &Request) -> Option<String> {
     ))
 }
 
+/// Do content rules apply to this action? Upload, paste and file transfer; a
+/// download comes in, and a print job never carries its text here.
+fn carries_content(connector: u64) -> bool {
+    matches!(connector, 2 | 3 | 5)
+}
+
+/// Hold the content rules against what the browser is about to send. `path`
+/// is the one the browser named: it is opened as its user, who has the drive
+/// letters.
+#[cfg(any(windows, test))]
+async fn inspect(
+    rules: Arc<Inspector>,
+    pid: u32,
+    path: Option<PathBuf>,
+    text: Option<Pasted>,
+    cut: bool,
+    wait: std::time::Duration,
+) -> Vec<ContentFinding> {
+    // Every check may hold tens of megabytes. Moved into the work: a check
+    // nobody waits for any more still occupies its place.
+    static AT_ONCE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let checker = rules.clone();
+    let work = async move {
+        let place = AT_ONCE.acquire().await.ok()?;
+        tokio::task::spawn_blocking(move || {
+            let _place = place;
+            let mut found = Vec::new();
+            if let Some(p) = path {
+                found = checker.file(&p, crate::procuser::open_as(pid, &p));
+            }
+            if let Some(Pasted(t)) = text {
+                found.extend(checker.text(&t, cut.then_some(Unscannable::TooBig)));
+            }
+            found
+        })
+        .await
+        .ok()
+    };
+    match tokio::time::timeout(wait, work).await {
+        Ok(Some(found)) => found,
+        _ => {
+            tracing::warn!("content check: not finished in time");
+            rules.text("", Some(Unscannable::Timeout))
+        }
+    }
+}
+
+/// Folder rule and content rules together: the reason for the no, if there is
+/// one, and the findings the central is to learn of. The strictest wins.
+fn decide(
+    folder: Option<String>,
+    found: Vec<ContentFinding>,
+) -> (Option<String>, Vec<ContentFinding>) {
+    let content = (strongest(&found) >= Some(ContentAction::Block)).then(|| {
+        let refusing: Vec<_> = found
+            .iter()
+            .filter(|f| f.action >= ContentAction::Block)
+            .cloned()
+            .collect();
+        summary(&refusing)
+    });
+    let reasons: Vec<String> = folder.into_iter().chain(content).collect();
+    let report = found
+        .into_iter()
+        .filter(|f| f.action >= ContentAction::Alert)
+        .collect();
+    ((!reasons.is_empty()).then(|| reasons.join("; ")), report)
+}
+
 // ---------------------------------------------------------------------------
 // The report to the central
 // ---------------------------------------------------------------------------
@@ -464,8 +586,8 @@ pub struct Blocked {
     pub at: DateTime<Utc>,
     pub pid: u32,
     pub identity: ProcessIdentity,
-    /// The file in the strict folder, already traced back to the share.
-    pub file: PathBuf,
+    /// The file, already traced back to the share. A paste has none.
+    pub file: Option<PathBuf>,
     /// Destination URL, if the browser sent one along.
     pub url: Option<String>,
     /// The SDK's `AnalysisConnector` — which action was intercepted.
@@ -478,6 +600,8 @@ pub struct Blocked {
     /// asked" looks like "asked and allowed" in the dashboard, and whoever
     /// has set no block sees nothing at all of their outflows.
     pub blocked: bool,
+    /// What the content rules found, from the action "alert" on.
+    pub content: Vec<ContentFinding>,
 }
 
 /// `AnalysisConnector` out of `analysis.proto`, for humans.
@@ -505,15 +629,16 @@ pub fn alert_for(b: &Blocked, id: u64) -> Alert {
         at: b.at,
         pid: b.pid,
         identity: b.identity.clone(),
-        files: vec![b.file.clone()],
+        files: b.file.iter().cloned().collect(),
         remote: None,
         remote_port: None,
         bytes_out: 0,
         via: None,
         last_at: None,
         // Let through is not an alert: `New` appears in the table and in the
-        // dashboard but sets off no mail (see `mail::ALARM_VERDICTS`).
-        verdict: if b.blocked {
+        // dashboard but sets off no mail (see `mail::ALARM_VERDICTS`). A
+        // content rule set to "alert" lets through and is one.
+        verdict: if b.blocked || !b.content.is_empty() {
             Verdict::Denied
         } else {
             Verdict::New
@@ -531,7 +656,7 @@ pub fn alert_for(b: &Blocked, id: u64) -> Alert {
         copy_to: None,
         sender_read_directly: false,
         upload_url: b.url.clone(),
-        content: Vec::new(),
+        content: b.content.clone(),
         user: None,
     }
 }
@@ -541,7 +666,11 @@ pub fn alert_for(b: &Blocked, id: u64) -> Alert {
 /// The same promise as in the correlator: one alert per sender, destination
 /// and touch.
 pub fn same_action(a: &Alert, b: &Blocked) -> bool {
-    a.pid == b.pid && a.upload_url == b.url && a.files.first().is_some_and(|f| f == &b.file)
+    let rules = |c: &[ContentFinding]| c.iter().map(|f| f.rule_id.clone()).collect::<Vec<_>>();
+    a.pid == b.pid
+        && a.upload_url == b.url
+        && a.files.first() == b.file.as_ref()
+        && rules(&a.content) == rules(&b.content)
 }
 
 // ---------------------------------------------------------------------------
@@ -573,6 +702,7 @@ const PIPE_DACL: &str = "D:(A;OICI;GA;;;CO)(A;OICI;GA;;;BA)(A;OICI;GRGW;;;WD)";
 pub async fn serve(
     _base: &str,
     _cfg: Arc<RwLock<Config>>,
+    _rules: Arc<RwLock<Arc<Inspector>>>,
     _blocked: tokio::sync::mpsc::Sender<Blocked>,
 ) -> Result<()> {
     Ok(())
@@ -582,6 +712,7 @@ pub async fn serve(
 pub async fn serve(
     base: &str,
     cfg: Arc<RwLock<Config>>,
+    rules: Arc<RwLock<Arc<Inspector>>>,
     blocked: tokio::sync::mpsc::Sender<Blocked>,
 ) -> Result<()> {
     let path = pipe_path(base);
@@ -600,9 +731,10 @@ pub async fn serve(
             .await
             .with_context(|| format!("accept on {path}"))?;
         let cfg = cfg.clone();
+        let rules = rules.clone();
         let blocked = blocked.clone();
         tokio::spawn(async move {
-            if let Err(e) = talk(server, cfg, blocked).await {
+            if let Err(e) = talk(server, cfg, rules, blocked).await {
                 // A browser that throws the connection away is not a fault
                 // of the service — but we want to see it when it piles up.
                 tracing::debug!("content analysis: connection ended: {e:#}");
@@ -651,8 +783,8 @@ fn create_pipe(
             .first_pipe_instance(first)
             .pipe_mode(PipeMode::Message)
             .reject_remote_clients(true)
-            .in_buffer_size(MAX_MESSAGE as u32)
-            .out_buffer_size(MAX_MESSAGE as u32)
+            .in_buffer_size(PIPE_BUFFER)
+            .out_buffer_size(PIPE_BUFFER)
             .create_with_security_attributes_raw(path, &mut sa as *mut _ as *mut std::ffi::c_void)
     };
     unsafe {
@@ -760,6 +892,7 @@ fn image_of(pid: u32) -> String {
 async fn talk(
     mut pipe: tokio::net::windows::named_pipe::NamedPipeServer,
     cfg: Arc<RwLock<Config>>,
+    rules: Arc<RwLock<Arc<Inspector>>>,
     blocked: tokio::sync::mpsc::Sender<Blocked>,
 ) -> Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -788,13 +921,24 @@ async fn talk(
         pid = client.unwrap_or(0),
         "content analysis: browser connected"
     );
-    let mut buf = vec![0u8; MAX_MESSAGE];
     loop {
-        let n = pipe.read(&mut buf).await?;
-        if n == 0 {
-            return Ok(());
+        let mut buf = Vec::new();
+        let mut piece = [0u8; 4096];
+        let mut n = 0;
+        loop {
+            let got = pipe.read(&mut piece).await?;
+            if got == 0 {
+                return Ok(());
+            }
+            n += got;
+            let room = MAX_MESSAGE - buf.len();
+            buf.extend_from_slice(&piece[..got.min(room)]);
+            if announced(&buf).is_none_or(|all| n >= all) {
+                break;
+            }
         }
-        let msg = match parse_message(&buf[..n]) {
+        let cut = n > buf.len();
+        let mut req = match parse_message(&buf, cut) {
             Some(Incoming::Ask(req)) => req,
             // Acknowledgement or cancellation: noted, no answer. Whoever
             // answers here sends the browser an answer to something it never
@@ -807,97 +951,89 @@ async fn talk(
                 continue;
             }
         };
-        let mut req = msg;
+        drop(buf);
+        let named = req.file_path.clone();
         // The letter becomes the share before any rule is asked.
         if let Some(p) = req.file_path.as_deref() {
             req.file_path = Some(on_the_share(&pipe, p));
         }
         // Verdict and "does this concern anybody at all" in one grab: the
         // folder decides both, and locking twice would be waiting twice.
-        let (block, watched) = {
+        let (folder, watched) = {
             let c = cfg.read().await;
             (
                 verdict(&c, &req),
                 req.file_path.as_deref().is_some_and(|f| c.is_watched(f)),
             )
         };
+        let text = req.text.take();
+        let content = rules.read().await.clone();
+        let found = if content.is_empty() || !carries_content(req.connector) {
+            Vec::new()
+        } else {
+            let pid = client.unwrap_or(0);
+            inspect(content, pid, named, text, cut, INSPECT_WAIT).await
+        };
+        if !found.is_empty() {
+            tracing::info!(connector = req.connector, "{}", summary(&found));
+        }
+        let (block, content) = decide(folder, found);
         // Allowing belongs in the log too. Without this line "never asked"
         // and "asked and let through" look the same, and that is exactly what
         // cost half an hour of guessing on 2026-09-08.
         match &block {
-            Some(reason) => {
-                tracing::warn!(
-                    pid = client.unwrap_or(0),
-                    url = req.url.as_deref().unwrap_or("-"),
-                    connector = req.connector,
-                    "BLOCKED: {reason}"
-                );
-                // The central learns of it, not just the log. Without
-                // `await`-free sending the browser would hang on our backlog:
-                // a full mailbox costs the report, never the no. `try_send`
-                // is the fail-open direction here that ADR 0002 lays down for
-                // this whole building block.
-                let who = identity
-                    .get_or_insert_with(|| {
-                        client
-                            .map(identity_of_pid)
-                            .unwrap_or(ProcessIdentity::Unknown {
-                                path: String::new(),
-                            })
-                    })
-                    .clone();
-                let note = Blocked {
-                    at: Utc::now(),
-                    pid: client.unwrap_or(0),
-                    identity: who,
-                    file: req.file_path.clone().unwrap_or_default(),
-                    url: req.url.clone(),
-                    connector: req.connector,
-                    reason: reason.clone(),
-                    blocked: true,
-                };
-                if let Err(e) = blocked.try_send(note) {
-                    tracing::warn!("block not reported to the central: {e}");
-                }
-            }
-            None => {
-                tracing::info!(
-                    pid = client.unwrap_or(0),
-                    url = req.url.as_deref().unwrap_or("-"),
-                    connector = req.connector,
-                    file = %req.file_path.as_deref().unwrap_or(std::path::Path::new("-")).display(),
-                    "content analysis: allowed"
-                );
-                // Out of a watched folder, allowing is worth a line too. On
-                // 2026-09-09 somebody uploaded six files out of
-                // `\\fs-01\Engineering\Doku` to Gemini; the folder had
-                // set no enforcement, and the dashboard said nothing — only
-                // six INFO lines in the workstation's log that nobody reads.
-                // Whoever blocks nothing still wants to see.
-                if watched {
-                    let who = identity
-                        .get_or_insert_with(|| {
-                            client
-                                .map(identity_of_pid)
-                                .unwrap_or(ProcessIdentity::Unknown {
-                                    path: String::new(),
-                                })
+            Some(reason) => tracing::warn!(
+                pid = client.unwrap_or(0),
+                url = req.url.as_deref().unwrap_or("-"),
+                connector = req.connector,
+                "BLOCKED: {reason}"
+            ),
+            None => tracing::info!(
+                pid = client.unwrap_or(0),
+                url = req.url.as_deref().unwrap_or("-"),
+                connector = req.connector,
+                file = %req.file_path.as_deref().unwrap_or(std::path::Path::new("-")).display(),
+                "content analysis: allowed"
+            ),
+        }
+        // Out of a watched folder, allowing is worth a line in the dashboard
+        // too. On 2026-09-09 somebody uploaded six files out of
+        // `\\fs-01\Engineering\Doku` to Gemini; the folder had set no
+        // enforcement, and the dashboard said nothing — only six INFO lines
+        // in the workstation's log that nobody reads. Whoever blocks nothing
+        // still wants to see.
+        let reason = match &block {
+            Some(r) => Some(r.clone()),
+            None if !content.is_empty() => Some(summary(&content)),
+            None => watched.then(|| "watched folder, no rule forbids this destination".to_string()),
+        };
+        if let Some(reason) = reason {
+            let identity = identity
+                .get_or_insert_with(|| {
+                    client
+                        .map(identity_of_pid)
+                        .unwrap_or(ProcessIdentity::Unknown {
+                            path: String::new(),
                         })
-                        .clone();
-                    let note = Blocked {
-                        at: Utc::now(),
-                        pid: client.unwrap_or(0),
-                        identity: who,
-                        file: req.file_path.clone().unwrap_or_default(),
-                        url: req.url.clone(),
-                        connector: req.connector,
-                        reason: "watched folder, no rule forbids this destination".to_string(),
-                        blocked: false,
-                    };
-                    if let Err(e) = blocked.try_send(note) {
-                        tracing::warn!("upload not reported to the central: {e}");
-                    }
-                }
+                })
+                .clone();
+            // The central learns of it, not just the log. Without `await`-free
+            // sending the browser would hang on our backlog: a full mailbox
+            // costs the report, never the no. `try_send` is the fail-open
+            // direction here that ADR 0002 lays down for this whole building
+            // block.
+            if let Err(e) = blocked.try_send(Blocked {
+                at: Utc::now(),
+                pid: client.unwrap_or(0),
+                identity,
+                file: req.file_path.clone(),
+                url: req.url.clone(),
+                connector: req.connector,
+                reason,
+                blocked: block.is_some(),
+                content,
+            }) {
+                tracing::warn!("browser action not reported to the central: {e}");
             }
         }
         let out = response(&req.token, block.as_deref());
@@ -951,6 +1087,17 @@ const CHROME_CONNECTORS: &[&str] = &[
 /// browser is not crippled; it matches Firefox's `DefaultResult`/`TimeoutResult`
 /// on *allow*. The per-file block itself comes from our response, not from here.
 const CHROME_CONNECTOR_JSON: &str = r#"[{"service_provider":"local_system_agent","enable":[{"url_list":["*"],"tags":["dlp"]}],"block_until_verdict":1,"default_action":"allow"}]"#;
+
+/// The paste connector takes one field more: unset, the browser sends only
+/// pastes of 100 bytes and longer, and a card number has 16.
+const CHROME_PASTE_JSON: &str = r#"[{"service_provider":"local_system_agent","enable":[{"url_list":["*"],"tags":["dlp"]}],"block_until_verdict":1,"default_action":"allow","minimum_data_size":1}]"#;
+
+fn connector_json(connector: &str) -> &'static str {
+    match connector {
+        "OnBulkDataEntryEnterpriseConnector" => CHROME_PASTE_JSON,
+        _ => CHROME_CONNECTOR_JSON,
+    }
+}
 
 /// Where each Chromium browser reads its cloud-management enrollment token.
 /// The key is the same as the connector policy, but the value name differs:
@@ -1112,7 +1259,7 @@ pub fn install_policy() -> anyhow::Result<()> {
 pub fn install_chrome_policy() -> anyhow::Result<()> {
     for (label, key) in CONNECTOR_POLICY_KEYS {
         for connector in CHROME_CONNECTORS {
-            write_value(key, connector, &Value::Text(CHROME_CONNECTOR_JSON))?;
+            write_value(key, connector, &Value::Text(connector_json(connector)))?;
         }
         println!("{label} content-analysis policy written (pipe '{CHROME_PIPE_NAME}').");
     }
@@ -1242,11 +1389,12 @@ mod tests {
             identity: ProcessIdentity::Unknown {
                 path: r"C:\Program Files\Mozilla Firefox\firefox.exe".into(),
             },
-            file: PathBuf::from(r"\\srv\GL\Zahlen.xlsx"),
+            file: Some(PathBuf::from(r"\\srv\GL\Zahlen.xlsx")),
             url: Some("https://chatgpt.com/c/1".into()),
             connector: 2,
             reason: r"\\srv\GL\Zahlen.xlsx may not leave \\srv\GL".into(),
             blocked: true,
+            content: Vec::new(),
         }
     }
 
@@ -1357,7 +1505,7 @@ mod tests {
         other.url = Some("https://gemini.google.com/".into());
         assert!(!same_action(&a, &other));
         let mut elsewhere = b.clone();
-        elsewhere.file = PathBuf::from(r"\\srv\GL\Andere.xlsx");
+        elsewhere.file = Some(PathBuf::from(r"\\srv\GL\Andere.xlsx"));
         assert!(!same_action(&a, &elsewhere));
     }
 
@@ -1384,7 +1532,7 @@ mod tests {
 
     /// Fetch the question out of a message; anything else is a test failure.
     fn asked(raw: &[u8]) -> Request {
-        match parse_message(raw) {
+        match parse_message(raw, false) {
             Some(Incoming::Ask(r)) => r,
             other => panic!("keine Frage: {other:?}"),
         }
@@ -1402,7 +1550,7 @@ mod tests {
         assert_eq!(req.connector, 2, "FILE_ATTACHED");
         assert_eq!(req.url.as_deref(), Some("https://gemini.google.com/app"));
         assert_eq!(req.file_path, Some(PathBuf::from(r"\\srv\GL\Zahlen.xlsx")));
-        assert!(!req.has_text);
+        assert_eq!(req.text, None);
     }
 
     /// The reader has to pass over unknown fields: even today the SDK
@@ -1429,12 +1577,12 @@ mod tests {
     fn a_truncated_request_is_refused_not_fatal() {
         let raw = upload(b"tok", r"\\srv\GL\a.dat", "https://x.test/");
         for cut in 1..raw.len() {
-            let _ = parse_message(&raw[..cut]);
+            let _ = parse_message(&raw[..cut], false);
         }
         // A length that points past the end.
-        assert_eq!(parse_message(&[(1 << 3) | 2, 200, b'a']), None);
+        assert_eq!(parse_message(&[(1 << 3) | 2, 200, b'a'], false), None);
         // A wire type that does not exist.
-        assert_eq!(parse_message(&[(1 << 3) | 6]), None);
+        assert_eq!(parse_message(&[(1 << 3) | 6], false), None);
     }
 
     #[test]
@@ -1502,16 +1650,197 @@ mod tests {
         let mut raw = Vec::new();
         put_len_field(&mut raw, 1, &inner);
         let req = asked(&raw);
-        assert!(req.has_text);
+        assert_eq!(req.text, Some(Pasted("streng geheime Zahlen".into())));
+        assert!(!format!("{req:?}").contains("geheime"), "not in any log");
         assert_eq!(req.file_path, None);
         assert_eq!(verdict(&cfg(true), &req), None);
+    }
+
+    fn paste(text: &[u8]) -> Vec<u8> {
+        let mut inner = Vec::new();
+        put_len_field(&mut inner, 5, b"tok-paste");
+        put_varint_field(&mut inner, 9, 3); // BULK_DATA_ENTRY
+        put_len_field(&mut inner, 13, text);
+        put_len_field(&mut inner, 19, b"later field");
+        let mut raw = Vec::new();
+        put_len_field(&mut raw, 1, &inner);
+        raw
+    }
+
+    /// A long paste comes in pieces, and one beyond the limit without its
+    /// end. Unanswered, the browser would let both through.
+    #[test]
+    fn a_long_paste_is_put_together_and_an_oversized_one_still_read() {
+        let raw = paste("ä".repeat(10_000).as_bytes());
+        assert_eq!(announced(&raw[..4096]), Some(raw.len()));
+        assert_eq!(announced(&raw[..1]), None, "length not there yet");
+        assert_eq!(announced(&[(1 << 3) | 2, 0x80]), None);
+        for end in 40..raw.len() {
+            let req = match parse_message(&raw[..end], true) {
+                Some(Incoming::Ask(r)) => r,
+                other => panic!("{end}: {other:?}"),
+            };
+            assert_eq!(req.token, b"tok-paste");
+            assert!(req.text.is_some_and(|t| t.0.starts_with("ää")));
+        }
+    }
+
+    const CARD: &str = "4111 1111 1111 1111";
+
+    fn rules(action: ContentAction, unscannable_matches: bool) -> Arc<Inspector> {
+        use deelpe_core::content::{Builtin, ContentRule, Egress, Pattern};
+        let rule = ContentRule {
+            id: "r1".into(),
+            name: "Cards".into(),
+            enabled: true,
+            action,
+            patterns: vec![Pattern::Builtin(Builtin::CreditCard)],
+            unscannable_matches,
+            ..Default::default()
+        };
+        Arc::new(Inspector::new(&[rule], Egress::Browser))
+    }
+
+    /// The whole way of an action through rules and folder, without the pipe.
+    async fn ask(
+        rules: Arc<Inspector>,
+        path: Option<&Path>,
+        text: Option<&str>,
+        folder: Option<&str>,
+    ) -> (Option<String>, Vec<ContentFinding>) {
+        let text = text.map(|t| Pasted(t.into()));
+        let path = path.map(Into::into);
+        let found = inspect(rules, 1, path, text, false, INSPECT_WAIT).await;
+        decide(folder.map(Into::into), found)
+    }
+
+    #[tokio::test]
+    async fn content_rules_decide_over_uploads_and_pastes() {
+        use ContentAction::*;
+        let dir = std::env::temp_dir().join(format!("deelpe-browser-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (hit, clean, big) = (
+            dir.join("hit.txt"),
+            dir.join("clean.txt"),
+            dir.join("big.txt"),
+        );
+        std::fs::write(&hit, CARD).unwrap();
+        std::fs::write(&clean, "nothing in here").unwrap();
+        std::fs::write(&big, "x".repeat(5_000_000)).unwrap();
+
+        let (block, report) = ask(rules(Block, false), Some(&hit), None, None).await;
+        assert!(block.unwrap().contains("Cards"));
+        assert_eq!((report[0].count, report[0].unscannable), (1, None));
+        // There is no quarantine for something that never left.
+        assert!(ask(rules(Quarantine, false), Some(&hit), None, None)
+            .await
+            .0
+            .is_some());
+        assert_eq!(
+            ask(rules(Block, false), Some(&clean), None, None).await,
+            (None, vec![])
+        );
+
+        let (block, report) = ask(rules(Block, false), None, Some(CARD), None).await;
+        assert!(block.is_some());
+        assert!(!format!("{report:?}").contains("1111 1111"), "masked");
+        assert_eq!(
+            ask(rules(Block, false), None, Some("hello"), None).await,
+            (None, vec![])
+        );
+
+        let (block, report) = ask(rules(Alert, false), Some(&hit), None, None).await;
+        assert_eq!((block, report.len()), (None, 1));
+        assert_eq!(
+            ask(rules(Monitor, false), Some(&hit), None, None).await,
+            (None, vec![])
+        );
+
+        // The folder keeps deciding, with and without content rules.
+        let none = Arc::new(Inspector::new(&[], deelpe_core::content::Egress::Browser));
+        for r in [none, rules(Monitor, false)] {
+            let (block, report) = ask(r, Some(&hit), None, Some("folder")).await;
+            assert_eq!((block.as_deref(), report), (Some("folder"), vec![]));
+        }
+        let both = ask(rules(Block, false), Some(&hit), None, Some("folder"))
+            .await
+            .0;
+        assert!(both.unwrap().starts_with("folder; content rule"));
+
+        // Not readable: the rule's switch decides.
+        let gone = dir.join("gone.txt");
+        assert_eq!(
+            ask(rules(Block, false), Some(&gone), None, None).await,
+            (None, vec![])
+        );
+        let (block, report) = ask(rules(Block, true), Some(&gone), None, None).await;
+        assert!(block.is_some());
+        assert_eq!(report[0].unscannable, Some(Unscannable::Io));
+
+        // Out of time: the same as not readable.
+        let late = |r| {
+            inspect(
+                r,
+                1,
+                Some(big.clone()),
+                None,
+                false,
+                std::time::Duration::ZERO,
+            )
+        };
+        assert_eq!(late(rules(Block, false)).await, vec![]);
+        assert_eq!(
+            late(rules(Block, true)).await[0].unscannable,
+            Some(Unscannable::Timeout)
+        );
+        // A paste with its end missing as well.
+        let cut = inspect(
+            rules(Block, true),
+            1,
+            None,
+            Some(Pasted("x".into())),
+            true,
+            INSPECT_WAIT,
+        )
+        .await;
+        assert_eq!(cut[0].unscannable, Some(Unscannable::TooBig));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!carries_content(1) && !carries_content(4) && carries_content(3));
+    }
+
+    #[test]
+    fn a_content_finding_is_an_alert_even_when_let_through() {
+        let content = rules(ContentAction::Alert, false).text(CARD, None);
+        let b = Blocked {
+            blocked: false,
+            file: None,
+            connector: 3,
+            reason: summary(&content),
+            content,
+            ..blocked()
+        };
+        let a = alert_for(&b, 9);
+        assert_eq!(a.verdict, Verdict::Denied);
+        assert!(a.files.is_empty());
+        assert_eq!(a.content[0].rule_id, "r1");
+        assert!(a
+            .reason
+            .as_deref()
+            .unwrap()
+            .starts_with("paste allowed: content rule"));
+        assert!(same_action(&a, &b));
+        let plain = Blocked {
+            content: Vec::new(),
+            ..b.clone()
+        };
+        assert!(!same_action(&a, &plain));
     }
 
     /// Fetch one field out of a message, length-limited. For tests that
     /// really read the answer instead of poking around at byte offsets — that
     /// is exactly how the missing envelope slipped through on 2026-09-08.
     fn field(buf: &[u8], want: u64) -> Option<Vec<u8>> {
-        let mut r = Reader::new(buf);
+        let mut r = Reader::new(buf, false);
         while !r.done() {
             let (f, w) = r.key()?;
             if w == 2 {
@@ -1667,8 +1996,18 @@ mod tests {
     /// bypasses us, so parse it and pin the fields that matter.
     #[test]
     fn the_chrome_policy_waits_for_the_verdict_and_fails_open() {
-        let v: serde_json::Value = serde_json::from_str(CHROME_CONNECTOR_JSON)
-            .expect("the connector JSON has to parse, Chrome reads it verbatim");
+        let parsed = |connector| -> serde_json::Value {
+            serde_json::from_str(connector_json(connector))
+                .expect("the connector JSON has to parse, Chrome reads it verbatim")
+        };
+        let v = parsed("OnFileAttachedEnterpriseConnector");
+        let mut paste = parsed("OnBulkDataEntryEnterpriseConnector");
+        let least = paste[0]
+            .as_object_mut()
+            .unwrap()
+            .remove("minimum_data_size");
+        assert_eq!(least, Some(1.into()), "a card number is a short paste");
+        assert_eq!(paste, v, "otherwise the same");
         let c = &v[0];
         assert_eq!(
             c["service_provider"], "local_system_agent",
@@ -1704,13 +2043,13 @@ mod tests {
         put_varint_field(&mut ack, 2, 1); // status = SUCCESS
         let mut raw = Vec::new();
         put_len_field(&mut raw, 2, &ack); // ChromeToAgent.ack = 2
-        assert_eq!(parse_message(&raw), Some(Incoming::Note));
+        assert_eq!(parse_message(&raw, false), Some(Incoming::Note));
 
         let mut cancel = Vec::new();
         put_len_field(&mut cancel, 1, b"aktion-7");
         let mut raw = Vec::new();
         put_len_field(&mut raw, 3, &cancel); // ChromeToAgent.cancel = 3
-        assert_eq!(parse_message(&raw), Some(Incoming::Note));
+        assert_eq!(parse_message(&raw, false), Some(Incoming::Note));
     }
 
     /// The bare request without its envelope must **not** pass as a question.
@@ -1725,7 +2064,7 @@ mod tests {
             "https://gemini.google.com/app",
         );
         assert!(
-            !matches!(parse_message(&bare), Some(Incoming::Ask(_))),
+            !matches!(parse_message(&bare, false), Some(Incoming::Ask(_))),
             "ohne Huelle ist es keine Frage"
         );
     }

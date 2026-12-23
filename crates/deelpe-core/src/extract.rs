@@ -8,13 +8,17 @@
 //! 20 MB of text is a match, whatever the rest holds.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
-use std::path::Path;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 use quick_xml::events::Event;
 use zip::result::ZipError;
+
+use crate::content::{ContentFinding, ContentRule, Egress, Matcher};
 
 pub use crate::content::Unscannable as Reason;
 
@@ -54,15 +58,94 @@ pub struct Extracted {
 }
 
 pub fn extract(path: &Path, limits: &Limits) -> Extracted {
+    // Before opening: a named pipe would wait for a writer.
+    match std::fs::metadata(path) {
+        Ok(m) if !m.is_file() => Extracted::nothing(Reason::Unsupported),
+        Ok(_) => File::open(path).map_or(Extracted::nothing(Reason::Io), |f| from_file(f, limits)),
+        Err(_) => Extracted::nothing(Reason::Io),
+    }
+}
+
+/// For a file the caller had to open itself, with somebody else's rights.
+pub fn from_file(file: File, limits: &Limits) -> Extracted {
     let mut out = Out {
         text: String::new(),
         max: limits.text,
         deadline: Instant::now() + limits.budget,
     };
-    let incomplete = read(path, limits, &mut out).err();
+    let incomplete = read(file, limits, &mut out).err();
     Extracted {
         text: out.text,
         incomplete,
+    }
+}
+
+impl Extracted {
+    fn nothing(why: Reason) -> Self {
+        Extracted {
+            text: String::new(),
+            incomplete: Some(why),
+        }
+    }
+}
+
+type Version = (PathBuf, u64, SystemTime);
+
+/// The content rules of one egress point, ready to be asked about a file.
+/// Build once per configuration.
+pub struct Inspector {
+    matcher: Matcher,
+    limits: Limits,
+    /// Path, size and time of change; since when, and what was found.
+    hits: Mutex<HashMap<Version, (Instant, Vec<ContentFinding>)>>,
+}
+
+/// Somebody told no tries again; that is no reason to unpack it all again.
+const REMEMBER: Duration = Duration::from_secs(300);
+
+impl Inspector {
+    pub fn new(rules: &[ContentRule], egress: Egress) -> Self {
+        Inspector {
+            matcher: Matcher::for_egress(rules, egress),
+            limits: Limits::default(),
+            hits: Mutex::default(),
+        }
+    }
+
+    /// No rule applies: nothing has to be opened.
+    pub fn is_empty(&self) -> bool {
+        self.matcher.is_empty()
+    }
+
+    /// Blocks, for seconds on a large file.
+    pub fn file(&self, path: &Path, file: io::Result<File>) -> Vec<ContentFinding> {
+        let meta = file.as_ref().ok().and_then(|f| f.metadata().ok());
+        let key = meta.and_then(|m| Some((path.to_path_buf(), m.len(), m.modified().ok()?)));
+        let mut hits = self.hits.lock().unwrap_or_else(|e| e.into_inner());
+        hits.retain(|_, (at, _)| at.elapsed() < REMEMBER);
+        if let Some((_, known)) = key.as_ref().and_then(|k| hits.get(k)) {
+            return known.clone();
+        }
+        drop(hits);
+        let read = file.map_or(Extracted::nothing(Reason::Io), |f| {
+            from_file(f, &self.limits)
+        });
+        if let Some(why) = read.incomplete {
+            tracing::info!(file = %path.display(), "content check: not all of it could be read: {why}");
+        }
+        let found = self.matcher.check(&read.text, read.incomplete);
+        // Hits only: size and time are easily kept while the content changes,
+        // and then a "clean" from before would be a way out.
+        if let (Some(key), false) = (key, found.is_empty()) {
+            let mut hits = self.hits.lock().unwrap_or_else(|e| e.into_inner());
+            hits.insert(key, (Instant::now(), found.clone()));
+        }
+        found
+    }
+
+    /// `cut`: `text` is not all there was.
+    pub fn text(&self, text: &str, cut: Option<Reason>) -> Vec<ContentFinding> {
+        self.matcher.check(text, cut)
     }
 }
 
@@ -93,16 +176,14 @@ impl Out {
 }
 
 /// By content only. The extension is what the user can change.
-fn read(path: &Path, limits: &Limits, out: &mut Out) -> Result<(), Reason> {
-    let meta = std::fs::metadata(path).map_err(|_| Reason::Io)?;
-    // Opening a named pipe would wait for a writer.
+fn read(mut file: File, limits: &Limits, out: &mut Out) -> Result<(), Reason> {
+    let meta = file.metadata().map_err(|_| Reason::Io)?;
     if !meta.is_file() {
         return Err(Reason::Unsupported);
     }
     if meta.len() > limits.file {
         return Err(Reason::TooBig);
     }
-    let mut file = File::open(path).map_err(|_| Reason::Io)?;
     let mut head = Vec::new();
     file.by_ref()
         .take(8192)
@@ -557,6 +638,44 @@ pub(crate) mod tests {
             assert_eq!(e.incomplete, Some(Reason::TooBig));
             assert!((20..=21).contains(&e.text.len()));
         }
+    }
+
+    #[test]
+    fn the_inspector_remembers_hits_and_nothing_else() {
+        let rule = |unscannable_matches| ContentRule {
+            name: "IDs".into(),
+            enabled: true,
+            patterns: vec![Pattern::Builtin(Builtin::Cnic)],
+            unscannable_matches,
+            ..Default::default()
+        };
+        let count = |i: &Inspector, f: &Fixture| {
+            i.file(&f.0, File::open(&f.0))
+                .first()
+                .map(|f| (f.count, f.unscannable))
+        };
+        let i = Inspector::new(&[rule(false)], Egress::Copy);
+        let f = Fixture::new(b"35202-1234567-1");
+        assert_eq!(count(&i, &f), Some((1, None)));
+        assert_eq!(
+            (count(&i, &f), i.hits.lock().unwrap().len()),
+            (Some((1, None)), 1)
+        );
+        let clean = Fixture::new(b"nothing here");
+        assert_eq!((count(&i, &clean), i.hits.lock().unwrap().len()), (None, 1));
+
+        let gone = Path::new("/does/not/exist");
+        assert!(i.file(gone, File::open(gone)).is_empty());
+        let strict = Inspector::new(&[rule(true)], Egress::Copy);
+        assert_eq!(
+            strict.file(gone, File::open(gone))[0].unscannable,
+            Some(Reason::Io)
+        );
+        assert_eq!(
+            strict.text("", Some(Reason::TooBig))[0].unscannable,
+            Some(Reason::TooBig)
+        );
+        assert!(Inspector::new(&[], Egress::Copy).is_empty());
     }
 
     #[test]
