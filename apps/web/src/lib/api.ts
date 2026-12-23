@@ -284,6 +284,7 @@ export function interventionOf(a: Alert): Intervention | null {
   // harmless verdict.
   if (a.kind !== 'endpoint' || !isAlarm(a.verdict)) return null;
   const r = a.reason ?? '';
+  if (r.includes('blocked before sending')) return { label: 'blocked', tone: 'ok' };
   if (r.includes('copy deleted')) return { label: 'copy deleted', tone: 'ok' };
   if (r.includes('deletion pending')) return { label: 'deletion pending', tone: 'warn' };
   if (r.includes('copy NOT deleted')) return { label: 'copy not deleted', tone: 'bad' };

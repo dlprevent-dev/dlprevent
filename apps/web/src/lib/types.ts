@@ -20,6 +20,21 @@ export interface Rule {
   /** No workstation, Mac or Linux device gets this rule: no file server shares a folder of that name. */
   misses_endpoints?: boolean;
 }
+export type ContentPattern =
+  | { builtin: string }
+  | { keyword: { text: string; whole_word: boolean; case_sensitive: boolean } }
+  | { regex: { expr: string } };
+export interface ContentRule {
+  id: string; name: string; enabled: boolean; severity: 'low' | 'medium' | 'high'; action: 'monitor' | 'alert' | 'block' | 'quarantine';
+  patterns: ContentPattern[]; min_matches: number; unscannable_matches: boolean;
+  /** Empty: everywhere. */
+  applies_to: ('browser' | 'copy')[];
+}
+/** `unscannable`: the rule hit only because the file could not be read. */
+export interface ContentFinding {
+  rule_id: string; name: string; severity: ContentRule['severity']; action: ContentRule['action']; count: number;
+  samples?: string[]; unscannable?: string;
+}
 export interface ShareInfo {
   name: string;
   path?: string;

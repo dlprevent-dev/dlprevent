@@ -4,6 +4,7 @@
   import { notify, isAdmin } from '../lib/session.svelte';
   import { createSort } from '../lib/sort.svelte';
   import { chainOf, guardOf, viaOf } from '../lib/chain';
+  import { contentOf, findingLabel, UNSCANNABLE } from '../lib/content';
   import { deepLinkAlert, originOf, takeAlertOrigin, type AlertOrigin } from '../lib/router.svelte';
   import type { Alert, Insight, Reputation, ReputationView, Settings } from '../lib/types';
   import Icon from '../lib/Icon.svelte';
@@ -483,7 +484,7 @@
               <div class="cell-2">{a.kind === 'access' ? 'Access' : 'Endpoint'}</div>
             </td>
             <td><div class="ellipsis">{a.user_display ?? a.process ?? '–'}</div>{#if a.remote && a.kind === 'access'}<div class="cell-2">from {a.remote}</div>{:else if a.user_display && a.process}<div class="cell-2">{a.process}</div>{/if}</td>
-            <td>{#if g}<div class="finding">{g.what}</div>{:else}<div class="ellipsis">{a.path ?? '–'}</div>{/if}{#if a.remote && a.kind === 'endpoint'}<div class="cell-2">→ {a.remote}{#if destOf(a)}<span class="dest"> {destOf(a)}</span>{/if}</div>{/if}</td>
+            <td>{#if g}<div class="finding">{g.what}</div>{:else}<div class="ellipsis">{a.path ?? '–'}</div>{/if}{#if contentOf(a).length}<div class="cell-2">Content: {contentOf(a).map(findingLabel).join(', ')}</div>{/if}{#if a.remote && a.kind === 'endpoint'}<div class="cell-2">→ {a.remote}{#if destOf(a)}<span class="dest"> {destOf(a)}</span>{/if}</div>{/if}</td>
             <!-- The guard judges text: it has no files and no volume. -->
             <td class="num">{g ? '–' : a.file_count}</td>
             <td class="num">{g ? '–' : fmtBytes(a.bytes)}</td>
@@ -525,6 +526,13 @@
                 {:else}
                 {#if viaOf(a)}<span class="k">How</span><span>{viaOf(a)}</span>{/if}
                 <span class="k">Files ({a.file_count})</span><span>{#each a.files as f}<div class="mono">{f}</div>{:else}<span class="muted">no individual files</span>{/each}</span>
+                {#each contentOf(a) as f}
+                  <span class="k">Content rule</span>
+                  <span><b>{f.name}</b> <span class="badge {f.severity === 'high' ? 'bad' : f.severity === 'medium' ? 'warn' : ''}">{f.severity}</span>
+                    {#if f.unscannable}not scannable: {UNSCANNABLE[f.unscannable] ?? f.unscannable}{:else}{f.count} ×{/if}
+                    {#each f.samples ?? [] as sample}<div class="mono">{sample}</div>{/each}
+                    {#if f.samples?.length}<div class="cell-2">Masked by the agent. The content itself is not kept.</div>{/if}</span>
+                {/each}
                 {/if}
                 <span class="k">External id</span><span class="mono">{a.external_id}</span>
                 <span class="k">Received</span><span>{fmtTime(a.received_at)}</span>
