@@ -66,6 +66,10 @@ docker run --rm --platform "linux/$ARCH" \
     cargo deb -p deelpe >/dev/null
     cp /target/debian/$DEB /out/
     rm -rf /tmp/pkg && dpkg-deb -x /target/debian/$DEB /tmp/pkg
+    # The same program goes into the RPM, and EL9 has glibc 2.34.
+    if objdump -T /tmp/pkg/usr/bin/deelpe | grep -E 'GLIBC_2\.(3[5-9]|[4-9][0-9])'; then
+      echo 'error: needs a newer glibc than EL9 has' >&2; exit 1
+    fi
     cp /tmp/pkg/usr/bin/deelpe /out/deelpe-linux-$ARCH
   "
 

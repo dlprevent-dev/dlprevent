@@ -24,6 +24,7 @@ use async_trait::async_trait;
 use chrono::Utc;
 use deelpe_core::event::{Event, FileAction, FileEvent, NetEvent};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use windows::core::{GUID, PCWSTR};
 use windows::Win32::System::Diagnostics::Etw::*;
@@ -57,6 +58,9 @@ const EV_NET_SEND_V6: u16 = 26;
 /// Upper bound of the file object → path table. The next `Create` on the
 /// same address cleans up (see `file_event`); the limit is the backstop.
 const MAX_OPEN_FILES: usize = 50_000;
+
+/// How old the map from volumes to drive letters may get.
+const VOLUMES_REREAD: Duration = Duration::from_secs(1);
 
 use crate::filter::TaintTable;
 /// Paths for which file events get passed on at all.
@@ -116,6 +120,7 @@ struct Ctx {
     tx: mpsc::Sender<Event>,
     procs: super::procinfo::ProcCache,
     volumes: HashMap<String, String>,
+    volumes_read: Instant,
     /// File object → path and the **opening process**. `Read` names only
     /// the object; the name was there at `Create` time.
     ///
@@ -215,6 +220,7 @@ fn pump(tx: mpsc::Sender<Event>) -> Result<()> {
         tx,
         procs: super::procinfo::ProcCache::default(),
         volumes: super::procinfo::volume_map(),
+        volumes_read: Instant::now(),
         open: HashMap::new(),
         tainted: TaintTable::new(),
         stop: false,
@@ -377,6 +383,14 @@ fn file_event(ctx: &mut Ctx, rec: *mut EVENT_RECORD, id: u16) -> Option<Event> {
             // Denied alert every 15 minutes.
             ctx.open.remove(&obj);
             let name = super::tdh::prop_string(rec, "FileName")?;
+            // A stick plugged in after the start has no letter in the old map:
+            // its files stayed `\Device\HarddiskVolume4\…`, which nobody can
+            // open, and their content was never checked. 26 lookups in the
+            // object manager, no disk access.
+            if ctx.volumes_read.elapsed() >= VOLUMES_REREAD {
+                ctx.volumes = super::procinfo::volume_map();
+                ctx.volumes_read = Instant::now();
+            }
             let path = winpath::to_user_path(&name, &ctx.volumes);
             // A folder is not a file. Windows opens and "reads" directory
             // objects too — Explorer when you expand a tree, every listing.
