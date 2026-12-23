@@ -107,8 +107,9 @@ For a Linux host that runs **Hermes**:
 
 For larger organisations, an **[enterprise edition](#enterprise-edition)**
 adds four-eyes approval, legal hold, alert retention past ten years, a
-tamper-evident audit chain, SIEM and ticket connectors, and compliance
-reports.
+tamper-evident audit chain, SIEM and ticket connectors, compliance reports,
+and a watchlist that tells HR or management at once when someone who has
+given notice takes data along.
 
 **Language:** English throughout — app, dashboard, command line, protocol,
 this documentation and the comments in the source.
@@ -377,6 +378,7 @@ control and integration.
 | **Audit integrity** | Every audit entry is sealed in a hash chain; one click names every entry that was changed, deleted or slipped in afterwards, and each sealed entry goes to your SIEM. |
 | **Connectors** | Alarms pushed to Splunk, Elastic, Microsoft Sentinel, syslog (Wazuh, QRadar, Graylog), a Jira issue, a ServiceNow or TOPdesk incident, or a signed webhook — queued with the alert, retried until delivered. |
 | **Compliance reports** | Per period: alarms with how fast and by whom they were closed, access to protected folders, administrative changes and the audit chain — evidence for ISO 27001 (A.8.12, A.8.15, A.5.24ff), nDSG/DSV and FINMA Circular 2023/1. Printable as PDF, as CSV, and monthly by e-mail. |
+| **Watchlist** | Someone has given notice: HR or management get a mail as soon as that person raises an alert or reads unusually much. Every entry needs a reason and ends by itself after 90 days at most. The mail names neither the person nor what happened. No additional data is collected, and there is no risk score. Whether you may watch someone is for your company to clarify first. |
 
 **How it is licensed.** The enterprise server is a drop-in for the
 open-source image: same database, same ports, same agents. The license is a
