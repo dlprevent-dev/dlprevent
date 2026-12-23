@@ -232,7 +232,8 @@ can judge, and it stays the operator's responsibility.
   expressions in TXT, CSV, DOCX, XLSX, PPTX and PDF. Browser uploads and
   pastes on Windows are refused before they are sent, copies out of protected
   folders on Windows and Linux are reported or moved to quarantine. Only
-  masked samples are stored. [What is checked where](docs/CONTENT.md).
+  masked samples are stored. Needs agent 0.3.7 or newer.
+  [What is checked where](docs/CONTENT.md).
 - **Linux open guard.** The [dashboard and local configuration](docs/INSTALL.md#guarded-folders)
   can refuse file opens. A matching refusal in either policy wins. SFTP can stay open for
   clients you name by IP or network (agent 0.3.6 or newer).
