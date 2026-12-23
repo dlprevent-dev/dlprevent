@@ -28,6 +28,8 @@ mod audit;
 mod bootstrap;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod config;
+#[cfg(windows)]
+mod copies;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod enforce;
 #[cfg_attr(not(windows), allow(dead_code))]

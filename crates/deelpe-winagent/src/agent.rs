@@ -137,6 +137,7 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
                 arch: deelpe_core::central::arch().into(),
                 learn_until: None,
                 guard: None,
+                content_rules: Some(Vec::new()),
             }),
             alerts: Vec::new(),
             access_alerts: alerts.clone(),

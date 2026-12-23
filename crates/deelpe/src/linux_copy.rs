@@ -6,7 +6,7 @@
 //! remove it anyway.
 use anyhow::{bail, ensure, Context, Result};
 use deelpe_core::{
-    config::{Config, CopyAction},
+    config::{Config, CopyAction, LinuxCopy},
     correlate::Alert,
     event::{Event, FileAction, FileEvent},
     pipeline::Enforcer,
@@ -68,19 +68,7 @@ impl LinuxEnforcer<'_> {
                         .is_some_and(|s| s.enforce && s.linux_copy == *policy)),
             "ambiguous copy source"
         );
-        if !policy.exempt_processes.is_empty() {
-            ensure!(
-                f.process.path.is_absolute(),
-                "cannot rule out an exempt process"
-            );
-            ensure!(
-                !policy
-                    .exempt_processes
-                    .iter()
-                    .any(|p| Path::new(p) == f.process.path),
-                "exempt backup process"
-            );
-        }
+        not_exempt(policy, f)?;
         intervene(
             self.cfg,
             f,
@@ -90,6 +78,46 @@ impl LinuxEnforcer<'_> {
             Path::new(VAULT),
         )
     }
+}
+
+fn not_exempt(policy: &LinuxCopy, f: &FileEvent) -> Result<()> {
+    if policy.exempt_processes.is_empty() {
+        return Ok(());
+    }
+    ensure!(
+        f.process.path.is_absolute(),
+        "cannot rule out an exempt process"
+    );
+    ensure!(
+        !policy
+            .exempt_processes
+            .iter()
+            .any(|p| Path::new(p) == f.process.path),
+        "exempt backup process"
+    );
+    Ok(())
+}
+
+/// Did the folder's rule take the copy away? By the note [`intervene`] leaves.
+pub fn removed(a: &Alert) -> bool {
+    a.reason
+        .as_deref()
+        .is_some_and(|r| r.contains(DELETED) || r.contains(QUARANTINED))
+}
+
+const DELETED: &str = "copy deleted";
+const QUARANTINED: &str = "copy quarantined";
+
+/// Quarantine a copy because of what is in it. The backup programs of the
+/// folder it came from stay exempt. `user_dirs` is on whatever that folder
+/// says: it guards a rule about places against surprises, this one is about
+/// the file.
+pub fn quarantine_for_content(cfg: &Config, f: &FileEvent, alert: &Alert) -> Result<String> {
+    if let Some(s) = alert.files.first().and_then(|p| cfg.strict_for(p)) {
+        not_exempt(&s.linux_copy, f)?;
+    }
+    let vault = Path::new(VAULT);
+    intervene(cfg, f, CopyAction::Quarantine, true, alert.id, vault)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -320,7 +348,7 @@ fn intervene(
     let name = CString::new(f.path.file_name().context("copy name")?.as_bytes())?;
     let note = match action {
         CopyAction::Report => bail!("report only"),
-        CopyAction::Delete => "copy deleted".to_owned(),
+        CopyAction::Delete => DELETED.to_owned(),
         CopyAction::Quarantine => {
             outside(cfg, vault)?;
             let dir = vault_dir(vault)?;
@@ -366,7 +394,7 @@ fn intervene(
             metadata.sync_all()?;
             File::open(&entry)?.sync_all()?;
             dir.sync_all()?;
-            format!("copy quarantined (deelpe restore {id})")
+            format!("{QUARANTINED} (deelpe restore {id})")
         }
     };
     // No fallible work after the single commit point.

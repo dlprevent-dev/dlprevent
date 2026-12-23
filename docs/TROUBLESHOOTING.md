@@ -112,6 +112,21 @@ such file or directory* on a `socket cgroupv2` line — the kernel has no
 `nft_socket` (seen on Docker Desktop's VM, 2026-09-15); a stock distribution
 kernel has it.
 
+**An upload or a paste is refused and nobody knows why.** Open the alert
+under Alerts: the reason *blocked before sending* names the folder or the content rule,
+with the number of hits and up to three masked samples. The browser's own
+notice shows the same reason. Too many false hits: raise **Matches needed**,
+or set the rule to **Monitor** and read the agent's log for a while.
+
+**A content rule does not hit although it should.** Paste the text under
+**Try it** in the rule. If it hits there, look at the agent's log for the
+file: `content check: not all of it could be read` gives the reason
+(encrypted, too big, no text layer …), see [CONTENT.md](CONTENT.md#what-can-be-read).
+No line at all means the agent was not asked: the browser has not been
+restarted since the installation, Chrome or Edge has no enrollment token, or
+the copy did not come out of a protected folder. *not applied* under
+**Agents → (row) → Content rules** means the agent has to be updated.
+
 ## Linux
 
 **The agent never appears in the dashboard, or shows as offline.** Almost

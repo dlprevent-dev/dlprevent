@@ -54,6 +54,7 @@ async fn enroll_and_report() {
         copy_to: None,
         sender_read_directly: false,
         upload_url: None,
+        content: Vec::new(),
         user: None,
     };
     let resp = client

@@ -373,6 +373,7 @@ mod tests {
                 chrome_enrollment_token: None,
                 edge_enrollment_token: None,
                 guard: None,
+                content_rules: Vec::new(),
             },
             learn: Vec::new(),
         }

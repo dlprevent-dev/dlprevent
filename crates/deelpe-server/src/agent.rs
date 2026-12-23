@@ -580,6 +580,14 @@ async fn report(
             })
             .collect()
     };
+    // Nothing leaves through a file server: it has no egress point.
+    let content_rules = if r.generation == Some(settings.generation) || agent.kind == FILE_SERVER {
+        Vec::new()
+    } else {
+        let mut rules = db::content_rules(&st.pool).await?;
+        rules.retain(|r| r.enabled);
+        rules
+    };
     // An update goes to whoever can use one and had one ordered: either via
     // the master switch (applies to all) or via the button on this one
     // agent. The button is the way for the first machine — one first, take
@@ -657,6 +665,7 @@ async fn report(
         chrome_enrollment_token: none_if_blank(&settings.chrome_enrollment_token),
         edge_enrollment_token: none_if_blank(&settings.edge_enrollment_token),
         guard,
+        content_rules,
     };
     Ok(Json(ReportResponse {
         accepted_alerts,
@@ -978,6 +987,7 @@ mod report_tests {
             arch: arch.into(),
             learn_until: None,
             guard: None,
+            content_rules: None,
         };
         let r = Report {
             api_version: Some(API_VERSION),

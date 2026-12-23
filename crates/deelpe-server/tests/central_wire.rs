@@ -220,6 +220,7 @@ fn config_wire_format() {
         chrome_enrollment_token: None,
         edge_enrollment_token: None,
         guard: None,
+        content_rules: Vec::new(),
     };
     assert_eq!(
         serde_json::to_string(&c).unwrap(),
@@ -426,4 +427,30 @@ fn endpoint_alert_names_the_user() {
     assert!(serde_json::to_string(&a).unwrap().ends_with(
         r#""user":{"source":"TS-01","name":"anna","domain":"CORP","sid":"S-1-5-21-9"}}"#
     ));
+}
+
+#[test]
+fn content_rules_and_findings_on_the_wire() {
+    let config =
+        r#"{"api_version":1,"generation":1,"report_interval_secs":30,"learn_days":7,"rules":[]"#;
+    let old: AgentConfig = serde_json::from_str(&format!("{config}}}")).unwrap();
+    assert!(old.content_rules.is_empty());
+    assert!(!serde_json::to_string(&old).unwrap().contains("content"));
+
+    let rule = r#"{"id":"c1","name":"IDs","enabled":true,"severity":"high","action":"block","patterns":[{"builtin":"cnic"},{"keyword":{"text":"Falke","whole_word":true,"case_sensitive":false}},{"regex":{"expr":"KD-\\d+"}}],"min_matches":2,"unscannable_matches":true,"applies_to":["browser"]}"#;
+    // One from a newer server costs only itself.
+    let newer = r#"{"name":"new","patterns":[{"builtin":"passport"}]}"#;
+    let c: AgentConfig =
+        serde_json::from_str(&format!(r#"{config},"content_rules":[{newer},{rule}]}}"#)).unwrap();
+    assert_eq!(c.content_rules.len(), 1);
+    assert_eq!(serde_json::to_string(&c.content_rules[0]).unwrap(), rule);
+
+    let alert = r#"{"id":3,"at":"2026-09-06T10:00:00Z","pid":42,"identity":{"Unknown":{"path":"C:\\x.exe"}},"files":[],"remote":null,"remote_port":null,"bytes_out":0"#;
+    let a: deelpe_core::correlate::Alert = serde_json::from_str(&format!("{alert}}}")).unwrap();
+    assert!(a.content.is_empty());
+    assert!(!serde_json::to_string(&a).unwrap().contains("content"));
+    let content = r#""content":[{"rule_id":"c1","name":"IDs","severity":"high","action":"block","count":3,"samples":["3520*-*****71-1"]},{"rule_id":"c2","name":"Cards","severity":"medium","action":"alert","count":0,"unscannable":"encrypted"}]}"#;
+    let a: deelpe_core::correlate::Alert =
+        serde_json::from_str(&format!("{alert},{content}")).unwrap();
+    assert!(serde_json::to_string(&a).unwrap().ends_with(content));
 }

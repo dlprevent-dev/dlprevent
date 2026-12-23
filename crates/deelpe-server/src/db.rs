@@ -348,6 +348,14 @@ pub async fn all_rules(pool: &PgPool) -> Result<Vec<RuleRow>> {
     .await?)
 }
 
+pub async fn content_rules(pool: &PgPool) -> Result<Vec<deelpe_core::content::ContentRule>> {
+    let rows: Vec<(sqlx::types::Json<deelpe_core::content::ContentRule>,)> =
+        sqlx::query_as("SELECT body FROM content_rules ORDER BY body->>'name', id")
+            .fetch_all(pool)
+            .await?;
+    Ok(rows.into_iter().map(|(r,)| r.0).collect())
+}
+
 pub async fn rules_for_agent(pool: &PgPool, agent: Uuid) -> Result<Vec<RuleRow>> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {RULE_COLS} FROM rules WHERE enabled AND (scope = 'all' OR (scope = 'agent' AND agent_id = $1)) ORDER BY path"

@@ -8,7 +8,7 @@ Snapshot: 2026-12-23, workspace version 0.3.6. Declared = the range in the
 manifest, Resolved = what `Cargo.lock` / `package-lock.json` currently pin.
 Regenerate with the commands at the bottom.
 
-Transitive packages are not listed: 389 crates in `Cargo.lock`, 85 entries in
+Transitive packages are not listed: 417 crates in `Cargo.lock`, 85 entries in
 `apps/web/package-lock.json`.
 
 ## Artifacts
@@ -37,6 +37,7 @@ index below.
 | thiserror | 1 | 1.0.69 | |
 | tokio | 1 | 1.53.1 | rt-multi-thread, macros, process, io-util, net, time, sync, signal |
 | tracing | 0.1 | 0.1.44 | |
+| regex | 1 | 1.13.1 | |
 | tracing-subscriber | 0.3 | 0.3.23 | env-filter |
 | chrono | 0.4 | 0.4.45 | serde |
 
@@ -44,8 +45,17 @@ Rust toolchain: `stable` (`rust-toolchain.toml`), MSRV `1.90`, edition 2021.
 
 ## deelpe-core (library — feeds all three agents and the server)
 
-Workspace: anyhow, serde, serde_json, thiserror, chrono, tracing. Plus
+Workspace: anyhow, serde, serde_json, thiserror, chrono, tracing, regex. Plus
 `unicode-normalization` 0.1 (0.1.25).
+
+Behind the `extract` feature (agents only), the text of a file for the content
+rules. These read untrusted files, so their security releases matter:
+
+| Package | Declared | Resolved | Features |
+|---|---|---|---|
+| zip | 9 | 9.10.1 | deflate-flate2-zlib-rs (no default) |
+| quick-xml | 0.42 | 0.42.0 | |
+| lopdf | 0.48 | 0.48.0 | no default |
 
 Behind the `net` feature (agents only; the server does not enable it). `ring`
 and `sha2` sit in the smaller `signing` feature (release signatures), which
@@ -88,7 +98,7 @@ Win32_Security_Cryptography.
 ## deelpe (CLI/agent, macOS + Linux)
 
 Workspace: anyhow, serde, serde_json, tokio, tracing, tracing-subscriber,
-chrono. Plus `deelpe-core` (feature `net`) and `deelpe-sensors`.
+chrono. Plus `deelpe-core` (features `net`, `extract`) and `deelpe-sensors`.
 
 | Package | Declared | Resolved | Note |
 |---|---|---|---|
@@ -102,7 +112,7 @@ chrono. Plus `deelpe-core` (feature `net`) and `deelpe-sensors`.
 ## deelpe-winagent (Windows service)
 
 Workspace: anyhow, serde, serde_json, tokio, tracing, chrono. Plus
-`deelpe-core` (feature `net`) and `deelpe-sensors`.
+`deelpe-core` (features `net`, `extract`) and `deelpe-sensors`.
 
 | Package | Declared | Resolved | Target |
 |---|---|---|---|
@@ -215,10 +225,11 @@ Swift/Xcode, nothing else.
 | anyhow, serde_json, tokio, tracing, chrono | ✅ | ✅ | ✅ |
 | serde | ✅ | ✅ | ✅ |
 | tracing-subscriber | ✅ | ✅ (via core/net) | ✅ |
-| thiserror, unicode-normalization (via deelpe-core) | ✅ | ✅ | ✅ |
+| thiserror, unicode-normalization, regex (via deelpe-core) | ✅ | ✅ | ✅ |
 | clap | ✅ | ✅ | ✅ |
 | sha2 | ✅ | ✅ | ✅ |
 | reqwest, rcgen, rustls-pemfile, ring, x509-parser, time | ✅ (core/net) | ✅ (core/net) | ✅ (direct) |
+| zip, quick-xml, lopdf | ✅ (core/extract) | ✅ (core/extract) | — |
 | async-trait (via deelpe-sensors) | ✅ | ✅ | — |
 | libc | ✅ | — | — |
 | rusqlite (via deelpe-sensors) | ✅ (Linux) | — | — |

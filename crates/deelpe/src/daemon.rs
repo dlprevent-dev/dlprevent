@@ -49,14 +49,14 @@ const SENSOR_RETRY_MAX_SECS: u64 = 60;
 const MIN_REPORT_GAP: Duration = Duration::from_secs(5);
 const NEEDS_ROOT: &str = "changes need root: `sudo deelpe ...` or the admin password in the app";
 
-struct State {
-    corr: Correlator,
+pub(crate) struct State {
+    pub(crate) corr: Correlator,
     /// Checksums of the files as the service last wrote or read them. If
     /// the disk differs, somebody edited behind the service's back.
     integrity: Integrity,
     /// The hashes changed (our own writes): save `STATE` again.
     integrity_dirty: bool,
-    alerts: AlertLog,
+    pub(crate) alerts: AlertLog,
     started: Instant,
     sensors: Vec<SensorState>,
     /// There have been file events since the last save.
@@ -237,6 +237,8 @@ pub async fn run() -> Result<()> {
     let st = state.clone();
     let alerted_ev = alerted.clone();
     let cages_ev = cages.clone();
+    #[cfg(target_os = "linux")]
+    let checker = crate::copies::Checker::new(state.clone(), alerted.clone());
     tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
             // Every tool call of an AI agent into the log, which the
@@ -269,18 +271,32 @@ pub async fn run() -> Result<()> {
             // A copy, not a reference: behind the `MutexGuard` sits a value,
             // and `&mut s.learner` is already holding it.
             let allow = s.corr.config().allow_processes.clone();
-            let Some((mut judged, is_new)) =
-                deelpe_core::pipeline::judge(&mut s.learner, &allow, o, chrono::Utc::now())
-            else {
-                continue;
-            };
+            // Kept for the content rules, before the learning phase drops
+            // what it knows.
+            #[cfg(target_os = "linux")]
+            let copied = crate::copies::copied(s.corr.config(), &ev, &o);
+            let judged =
+                deelpe_core::pipeline::judge(&mut s.learner, &allow, o, chrono::Utc::now());
             let cfg = s.corr.config();
             #[cfg(target_os = "linux")]
             let adapter = crate::linux_copy::LinuxEnforcer { cfg, event: &ev };
             #[cfg(not(target_os = "linux"))]
             let adapter = MacEnforcer;
-            deelpe_core::pipeline::enforce(cfg, &mut judged, &adapter);
-            let a = judged.into_alert();
+            let judged = judged.map(|(mut j, is_new)| {
+                deelpe_core::pipeline::enforce(cfg, &mut j, &adapter);
+                (j.into_alert(), is_new)
+            });
+            #[cfg(target_os = "linux")]
+            if let Some(alert) = copied {
+                // Nothing left to check once the folder's rule removed it.
+                if !judged
+                    .as_ref()
+                    .is_some_and(|(a, _)| crate::linux_copy::removed(a))
+                {
+                    checker.queue(ev, alert, cfg.clone());
+                }
+            }
+            let Some((a, is_new)) = judged else { continue };
             // On failure it stays in memory (AlertLog), only the disk copy
             // is missing.
             let res = if is_new || !s.alerts.alerts().iter().any(|x| x.id == a.id) {
@@ -387,7 +403,9 @@ async fn central_loop(
     #[cfg(target_os = "linux")]
     let mut quarantine_cursor = String::new();
     let mut cstate = CentralState::load();
-    if cfg!(target_os = "linux") && !cstate.linux_policy_loaded {
+    // The version before this one may have acknowledged rules it could not
+    // read. Fetch the whole policy once per start, like the Windows agent.
+    if cfg!(target_os = "linux") {
         cstate.generation = 0;
     }
     // Counts the update attempts per checksum; see `deelpe_core::update::Updater`.
@@ -491,6 +509,11 @@ async fn central_loop(
                     addrs: deelpe_core::netaddr::local_addrs(),
                     arch: deelpe_core::central::arch().into(),
                     learn_until: s.learner.status(now).until,
+                    content_rules: Some(if cfg!(target_os = "linux") {
+                        vec![deelpe_core::content::Egress::Copy]
+                    } else {
+                        Vec::new()
+                    }),
                     guard: cfg!(target_os = "linux")
                         .then(|| crate::guard::status(Path::new(crate::guard::STATUS), now))
                         .flatten(),
@@ -738,6 +761,7 @@ async fn release_central_config(st: &Mutex<State>, cstate: &mut deelpe::central:
             c.watched.retain(|p| !managed.contains(p));
             c.strict.clear();
             c.central_guarded.clear();
+            c.content_rules.clear();
         })
     };
     match res {
@@ -801,6 +825,7 @@ async fn apply_central_config(
             }
         }
         c.strict = strict.clone();
+        c.content_rules = cfg.content_rules.clone();
         #[cfg(target_os = "linux")]
         {
             c.central_guarded = mine
@@ -837,7 +862,6 @@ async fn apply_central_config(
             ));
             cstate.managed = wanted;
             cstate.generation = cfg.generation;
-            cstate.linux_policy_loaded = cfg!(target_os = "linux");
         }
         Err(e) => {
             tracing::error!("central: configuration not applied: {e:#}");

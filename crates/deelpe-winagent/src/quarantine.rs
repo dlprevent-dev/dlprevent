@@ -164,23 +164,31 @@ fn write_new(path: &Path, raw: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn eligible(cfg: &Config, alert: &Alert, path: &Path) -> Result<()> {
+/// `content`: a content rule wants the copy gone, whatever the folder's rule
+/// says about copies.
+fn eligible(cfg: &Config, alert: &Alert, path: &Path, content: bool) -> Result<()> {
     ensure!(
-        alert.files.first().is_some_and(|p| {
-            p.file_name()
-                .zip(path.file_name())
-                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
-                && cfg
-                    .strict_for(p)
-                    .is_some_and(|s| s.enforce && s.windows_copy == Some(CopyAction::Quarantine))
-        }),
+        content
+            || alert.files.first().is_some_and(|p| {
+                p.file_name()
+                    .zip(path.file_name())
+                    .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+                    && cfg.strict_for(p).is_some_and(|s| {
+                        s.enforce && s.windows_copy == Some(CopyAction::Quarantine)
+                    })
+            }),
         "ambiguous copy source or changed policy"
     );
     ensure!(!cfg.is_watched(path), "protected target");
     Ok(())
 }
 
-pub fn capture(event: &FileEvent, alert: &Alert, live: &RwLock<Config>) -> Result<String> {
+pub fn capture(
+    event: &FileEvent,
+    alert: &Alert,
+    live: &RwLock<Config>,
+    content: bool,
+) -> Result<String> {
     ensure!(event.action == FileAction::Write, "requires write event");
     let pin = event.closed_file.as_deref().context("missing handle")?;
     let original = event.path.to_str().context("invalid name")?;
@@ -190,7 +198,7 @@ pub fn capture(event: &FileEvent, alert: &Alert, live: &RwLock<Config>) -> Resul
     );
     let mut file = ntfs::reopen(pin)?;
     let cfg = live.blocking_read().clone();
-    eligible(&cfg, alert, &event.path)?;
+    eligible(&cfg, alert, &event.path, content)?;
     capture_to(
         &mut file,
         &event.path,
@@ -199,7 +207,7 @@ pub fn capture(event: &FileEvent, alert: &Alert, live: &RwLock<Config>) -> Resul
         &cfg,
         || {
             let current = live.blocking_read();
-            eligible(&current, alert, &event.path)?;
+            eligible(&current, alert, &event.path, content)?;
             Ok(current)
         },
     )

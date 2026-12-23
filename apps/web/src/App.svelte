@@ -12,6 +12,7 @@
   import Alerts from './pages/Alerts.svelte';
   import Quarantine from './pages/Quarantine.svelte';
   import Rules from './pages/Rules.svelte';
+  import ContentRules from './pages/ContentRules.svelte';
   import Guard from './pages/Guard.svelte';
   import Agents from './pages/Agents.svelte';
   import Sources from './pages/Sources.svelte';
@@ -40,7 +41,7 @@
   // you set up, last the plumbing. `admin` means: administrators only.
   const groups = [
     { title: 'Monitoring', items: [['/', 'Overview', 'overview', false], ['/alerts', 'Alerts', 'alert', false], ['/quarantine', 'Quarantine', 'quarantine', true]] },
-    { title: 'Setup', items: [['/rules', 'Rules', 'rules', true], ['/guard', 'Guard', 'shield', true], ['/agents', 'Agents', 'agents', true], ['/sources', 'Sources', 'sources', true]] },
+    { title: 'Setup', items: [['/rules', 'Rules', 'rules', true], ['/content', 'Content rules', 'search', true], ['/guard', 'Guard', 'shield', true], ['/agents', 'Agents', 'agents', true], ['/sources', 'Sources', 'sources', true]] },
     { title: 'System', items: [['/users', 'Users', 'users', true], ['/settings', 'Settings', 'settings', true], ['/sso', 'Single sign-on', 'lock', true], ['/audit', 'Audit log', 'audit', true], ['/account', 'Account', 'key', false]] },
     ...(extraPages.length ? [{ title: 'Enterprise', items: extraPages.map((p) => [p.path, p.label, p.icon, p.admin] as const) }] : []),
   ] as const;
@@ -107,6 +108,7 @@
       {:else if route.path === '/alerts'}<Alerts onchange={refreshBadge} />
       {:else if route.path === '/quarantine'}<Quarantine />
       {:else if route.path === '/rules'}<Rules />
+      {:else if route.path === '/content'}<ContentRules />
       {:else if route.path === '/guard'}<Guard />
       {:else if route.path === '/agents'}<Agents />
       {:else if route.path === '/sources'}<Sources />

@@ -31,6 +31,7 @@ fn alerts() -> Vec<Alert> {
             copy_to: None,
             sender_read_directly: false,
             upload_url: None,
+            content: Vec::new(),
             user: None,
         },
         Alert {
@@ -52,6 +53,7 @@ fn alerts() -> Vec<Alert> {
             copy_to: None,
             sender_read_directly: false,
             upload_url: None,
+            content: Vec::new(),
             user: None,
         },
     ]

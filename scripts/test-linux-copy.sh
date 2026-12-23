@@ -77,3 +77,41 @@ JSON
       exempt | home-off) [[ $alert == *"left in place"* ]]; cmp "$src" "$dst" ;;
     esac
 done
+
+# Content rules. The folder's own rule only reports, and `cp` is allowed: what
+# happens to the copy depends on what is in it.
+umount "$dir/out"
+rule() {
+    echo "{\"id\":\"$1\",\"name\":\"IDs $1\",\"enabled\":true,\"severity\":\"high\",\"action\":\"$1\",\"patterns\":[{\"builtin\":\"cnic\"}]}"
+}
+for action in monitor alert block quarantine; do
+    cat > /etc/deelpe/config.json <<JSON
+{"strict":[{"path":"$dir/strict"}],"allow_processes":["cp"],"content_rules":[$(rule $action)]}
+JSON
+    src=$dir/strict/content-$action
+    dst=$home/content-$action
+    echo "Employee 35202-1234567-1, badge 7" > "$src"
+    echo "Lunch is at 12:30" > "$src-clean"
+    chmod 644 "$src" "$src-clean"
+    systemctl restart deelpe
+    sleep 2
+    runuser -u "$user" -- cp "$src" "$src-clean" "$home/"
+    sleep 2
+    alert=$(grep -F "copied to $dst\"" /var/lib/deelpe/alerts.jsonl | tail -1 || true)
+    echo "content $action: $alert"
+    cmp "$src-clean" "$dst-clean"
+    ! grep -F "copied to $dst-clean\"" /var/lib/deelpe/alerts.jsonl
+    # The number itself is in no alert and no log.
+    ! grep -F 1234567 /var/lib/deelpe/alerts.jsonl
+    ! journalctl -u deelpe --since -10s | grep -F 1234567
+    case $action in
+      monitor) [[ -z $alert ]]; cmp "$src" "$dst" ;;
+      # Too late to refuse a copy: "block" reports it.
+      alert | block) [[ $alert == *"IDs $action"* ]]; cmp "$src" "$dst" ;;
+      quarantine)
+        [[ ! -e $dst && $alert == *"copy quarantined"* ]]
+        deelpe restore "$(sed -n 's/.*deelpe restore \([0-9-]*\)).*/\1/p' <<<"$alert")"
+        cmp "$src" "$dst" ;;
+    esac
+done
+echo "content rules passed"

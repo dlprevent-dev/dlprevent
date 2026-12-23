@@ -19,8 +19,12 @@ use anyhow::{Context, Result};
 use chrono::Utc;
 use deelpe_core::central::{AgentConfig, AgentStatus, Report, Rule, SensorHealth, API_VERSION};
 use deelpe_core::config::{Config, CopyAction, Strict};
+use deelpe_core::content::{ContentRule, Egress};
 use deelpe_core::correlate::Correlator;
+#[cfg(windows)]
+use deelpe_core::correlate::{Outcome, Target};
 use deelpe_core::event::Event;
+use deelpe_core::extract::Inspector;
 use deelpe_core::learn::Learner;
 use deelpe_core::session::Session;
 use std::path::PathBuf;
@@ -75,6 +79,11 @@ struct Policy {
     /// state's: it must never wait on the correlator, which holds that one
     /// while it processes events.
     connector: Arc<tokio::sync::RwLock<Config>>,
+    /// The content rules, compiled for the browser connector.
+    browser: Arc<tokio::sync::RwLock<Arc<Inspector>>>,
+    /// The same for copies.
+    #[cfg(windows)]
+    copies: Arc<tokio::sync::RwLock<Arc<Inspector>>>,
     state: Arc<Mutex<State>>,
 }
 
@@ -94,6 +103,15 @@ impl Policy {
         });
         Self {
             connector: Arc::new(tokio::sync::RwLock::new(Config::default())),
+            browser: Arc::new(tokio::sync::RwLock::new(Arc::new(Inspector::new(
+                &[],
+                Egress::Browser,
+            )))),
+            #[cfg(windows)]
+            copies: Arc::new(tokio::sync::RwLock::new(Arc::new(Inspector::new(
+                &[],
+                Egress::Copy,
+            )))),
             state,
         }
     }
@@ -104,7 +122,10 @@ impl Policy {
     }
 
     /// Adopt a ruleset version — everywhere.
-    async fn adopt(&self, mut cfg: Config) {
+    async fn adopt(&self, mut cfg: Config, content: &[ContentRule]) {
+        *self.browser.write().await = Arc::new(Inspector::new(content, Egress::Browser));
+        #[cfg(windows)]
+        let copies = Inspector::new(content, Egress::Copy);
         // A protected folder is reachable under its 8.3 short name as well,
         // and event tracing reports whichever spelling the program opened.
         // Asked once per ruleset, never per event — see
@@ -127,25 +148,31 @@ impl Policy {
         });
         #[cfg(windows)]
         deelpe_sensors::windows::etw::PIN_WRITES.store(
-            cfg.strict
-                .iter()
-                .any(|r| r.enforce && r.windows_copy == Some(CopyAction::Quarantine)),
+            !copies.is_empty()
+                || cfg
+                    .strict
+                    .iter()
+                    .any(|r| r.enforce && r.windows_copy == Some(CopyAction::Quarantine)),
             std::sync::atomic::Ordering::Relaxed,
         );
+        #[cfg(windows)]
+        {
+            *self.copies.write().await = Arc::new(copies);
+        }
         *self.connector.write().await = cfg.clone();
         self.state.lock().await.corr.set_config(cfg);
     }
 }
 
-struct State {
-    corr: Correlator,
+pub(crate) struct State {
+    pub(crate) corr: Correlator,
     learner: Learner,
     /// Not yet accepted by the central. The central writes them over the
     /// `external_id`, so sending again does no harm.
-    pending: Vec<deelpe_core::correlate::Alert>,
+    pub(crate) pending: Vec<deelpe_core::correlate::Alert>,
     /// Already reported but still kept: a learn command names an alert id,
     /// and only the agent knows the pair behind it.
-    reported: Vec<deelpe_core::correlate::Alert>,
+    pub(crate) reported: Vec<deelpe_core::correlate::Alert>,
 }
 
 pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
@@ -243,10 +270,10 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
     // Chrome only ever at the hardwired `CHROME_PIPE_NAME`. Same verdict, same
     // alert channel — only the name on the door differs.
     for name in [crate::browser::PIPE_NAME, crate::browser::CHROME_PIPE_NAME] {
-        let policy = policy.connector();
+        let (policy, rules) = (policy.connector(), policy.browser.clone());
         let blocked_tx = blocked_tx.clone();
         tokio::spawn(async move {
-            if let Err(e) = crate::browser::serve(name, policy, blocked_tx).await {
+            if let Err(e) = crate::browser::serve(name, policy, rules, blocked_tx).await {
                 warn!("content analysis connector for pipe '{name}' stopped: {e:#}");
             }
         });
@@ -292,6 +319,13 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
     let captures = Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
     #[cfg(windows)]
     let live = policy.connector();
+    #[cfg(windows)]
+    let checker = crate::copies::Checker::new(
+        policy.copies.clone(),
+        policy.connector(),
+        state.clone(),
+        alerted.clone(),
+    );
     tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
             // The cage hangs off the touch, not off the finding: it has to
@@ -321,12 +355,35 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
             // A copy, not a reference: behind the `MutexGuard` lies a value,
             // and `&mut s.learner` is already holding it.
             let allow = s.corr.config().allow_processes.clone();
-            let Some((mut judged, _is_new)) =
-                deelpe_core::pipeline::judge(&mut s.learner, &allow, o, Utc::now())
-            else {
+            // Kept for the content rules, before the learning phase drops
+            // what it knows: Explorer copying out of the folder is nothing
+            // new, what it copies may be.
+            #[cfg(windows)]
+            let copied = match (&ev, &o) {
+                (Event::File(f), Outcome::New(a) | Outcome::Updated(a))
+                    if matches!(a.target(), Target::Volume(_) | Target::Copy(_))
+                        && !checker.rules.read().await.is_empty() =>
+                {
+                    Some((f.clone(), a.clone()))
+                }
+                _ => None,
+            };
+            let judged = deelpe_core::pipeline::judge(&mut s.learner, &allow, o, Utc::now());
+            let cfg = s.corr.config();
+            #[cfg(windows)]
+            if let Some((file, alert)) = copied {
+                let removed = judged.as_ref().is_some_and(|(j, _)| {
+                    deelpe_core::enforce::action_for(cfg, j.alert())
+                        == deelpe_core::enforce::Action::DeleteCopy
+                        && copy_action(cfg, j.alert()) != CopyAction::Report
+                });
+                if !removed {
+                    checker.queue(file, alert);
+                }
+            }
+            let Some((mut judged, _is_new)) = judged else {
                 continue;
             };
-            let cfg = s.corr.config();
             // ETW delivers a write while the writer may still be busy.
             // Never sleep or copy file contents under the correlator lock.
             #[cfg(windows)]
@@ -447,6 +504,7 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
                     arch: deelpe_core::central::arch().into(),
                     learn_until: s.learner.status(Utc::now()).until,
                     guard: None,
+                    content_rules: Some(vec![Egress::Browser, Egress::Copy]),
                 },
                 s.pending.clone(),
                 configured,
@@ -696,7 +754,7 @@ fn push_reported(s: &mut State, a: deelpe_core::correlate::Alert) {
 /// is appended. The user is looked up when the alert is filed, and a
 /// carry-forward arriving after the process has exited finds nobody — then
 /// the one the alert was first filed under stays.
-fn file_pending(s: &mut State, mut a: deelpe_core::correlate::Alert) {
+pub(crate) fn file_pending(s: &mut State, mut a: deelpe_core::correlate::Alert) {
     if a.user.is_none() {
         a.user = s
             .pending
@@ -784,7 +842,7 @@ async fn apply(c: &AgentConfig, policy: &Policy, skipped: &mut Vec<String>) {
     // The kernel minifilter gets the strict folders reported in the main
     // loop, every round — not here: otherwise it would stand there without a
     // policy when it is loaded or reloaded after a ruleset adoption.
-    policy.adopt(cfg).await;
+    policy.adopt(cfg, &c.content_rules).await;
     // The browser enrollment tokens ride the config, not the one-time
     // installer: an operator pastes or clears them in the dashboard and the
     // change has to reach the registry here, at startup from the stored config
@@ -867,7 +925,7 @@ impl deelpe_core::pipeline::Enforcer for EndpointEnforcer<'_> {
             CopyAction::Quarantine => {
                 #[cfg(windows)]
                 if let (Some(live), Event::File(file)) = (self.live, self.ev) {
-                    return crate::quarantine::capture(file, alert, live)
+                    return crate::quarantine::capture(file, alert, live, false)
                         .unwrap_or_else(|e| format!("copy left in place ({e:#})"));
                 }
                 return "copy left in place (quarantine busy or file handle unavailable)".into();
@@ -1027,6 +1085,7 @@ mod tests {
             copy_to: None,
             sender_read_directly: false,
             upload_url: None,
+            content: Vec::new(),
             user: None,
         }
     }
@@ -1135,7 +1194,19 @@ mod tests {
 
         let gl = std::path::PathBuf::from(GL_DIR);
         let cfg = Config::for_endpoint(vec![gl.clone()], Vec::new(), 0);
-        policy.adopt(cfg).await;
+        let rule = ContentRule {
+            name: "Budget".into(),
+            enabled: true,
+            patterns: vec![deelpe_core::content::Pattern::Keyword {
+                text: "budget".into(),
+                whole_word: false,
+                case_sensitive: false,
+            }],
+            ..Default::default()
+        };
+        assert!(policy.browser.read().await.is_empty());
+        policy.adopt(cfg, &[rule]).await;
+        assert!(!policy.browser.read().await.is_empty());
 
         // 1. The sensor lets the folder's events through -- and only those.
         assert!(

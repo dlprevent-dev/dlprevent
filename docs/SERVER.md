@@ -158,6 +158,9 @@ have no share table to resolve a name against; for shares of an enrolled
 Windows file server the central server fills it in (see "Windows
 workstation").
 
+**Content rules** — what must not leave because of what it says: card
+numbers, keywords, regular expressions. See [CONTENT.md](CONTENT.md).
+
 **Guard** — the machines running the LLM guard, with the profile each of its
 routes uses, and the profiles themselves: allowed and denied tools, text
 rules, rules that only report, limits. A profile reports its findings or
@@ -477,10 +480,11 @@ they belong to this connector. If a strict folder has to hold against a
 browser upload, use Firefox or an enrolled Chrome or Edge, and the rest
 belongs at the proxy or in `URLBlocklist` by group policy.
 
-One more limit worth knowing: paste and drag-and-drop are intercepted, but
-only a request that carries a **file path** is judged. Marking cells in a
-spreadsheet and pasting them into a chat window carries text and no path, and
-is passed through today.
+One more limit worth knowing: a strict folder can only judge a request that
+carries a **file path**. Marking cells in a spreadsheet and pasting them into
+a chat window carries text and no path. That is what
+[content rules](CONTENT.md) are for: they look at the pasted text, and at
+every upload whatever folder it comes from.
 
 ### What the user-mode agent cannot do
 

@@ -21,8 +21,11 @@ Status: 2026-09-05. Result of the planning session.
   with nftables; see
   [What "blocking" means](#what-blocking-means-three-layers-per-folder-rule).
 
-**Not in scope:** content classification, encryption.
-(Until 2026-09-06 this also listed "blocking at file access", "cloud" and
+**Not in scope:** encryption.
+(Until 2026-12-23 this also listed "content classification"; lifted by the
+decision on content rules, see
+[Content rules](#content-rules-decision-of-2026-12-23).
+Until 2026-09-06 it also listed "blocking at file access", "cloud" and
 "telemetry"; lifted by the decision on the central server, see
 [Central server and server agents](#central-server-and-server-agents-decision-of-2026-09-06).
 "Update check" stood here as well; by now the central server can look for new
@@ -306,7 +309,10 @@ pairs, and everything else in the service is JSON too.
   program in question; both are English. Until 2026-09-08 the
   app appended a column `abuse_score`; the IP reputation now sits in the
   central server (below).
-- File names are stored, contents never.
+- File names are stored, contents never. The one addition since 2026-12-23: a
+  finding of a content rule carries at most three **masked** samples
+  (`4111 **** **** 1111`), see
+  [Content rules](#content-rules-decision-of-2026-12-23).
 - No outbound network access from the root service except to the central
   server it is enrolled with, and since 2026-09-08 none from the menu bar app
   either, apart from reverse DNS through the system resolver.
@@ -924,6 +930,32 @@ Deliberately rejected: blocking in the kernel of the file server (a
 minifilter: months of work, and the server still does not see the problem),
 the central server calling the agents (firewall rules per agent), Grafana on
 its own (it cannot block), and multi-tenancy "retrofitted later".
+
+## Content rules (decision of 2026-12-23)
+
+Files are to be stopped for what is in them as well, not only for the folder
+they come from: keywords, regular expressions, and builtin patterns with a
+check (credit card, IBAN, CNIC, e-mail, AHV number).
+
+- **Content rules are their own object**, not a field on the folder rule. A
+  folder rule says *where* data lives; a content rule says *what* it looks
+  like and applies at every egress point, wherever the file came from.
+- **Scan at egress, not on every open.** Egress points: browser upload and
+  paste (Windows connector), copy out of the machine (Windows copy pipeline).
+  Scanning every file open would cost too much for what it adds.
+- **Contents are never stored or sent.** A finding carries rule id, rule name,
+  count of matches and at most three masked samples (`4111 **** **** 1111`,
+  `Proj*****`).
+- **Unscannable is a verdict of its own** (encrypted, too big, timeout,
+  unknown format). Per rule the operator picks whether unscannable counts as a
+  match (fail closed) or not (default: not, but it is logged).
+- **Actions:** `monitor` (log only, no alert), `alert`, `block` (refuse where a
+  lever exists before the first byte; elsewhere fall back to alert),
+  `quarantine` (Windows copy path; elsewhere like block).
+
+The matcher is `deelpe-core/src/content.rs`, the same code on the server (rule
+test) and on the agents. Not covered: OCR, legacy `.doc`/`.xls`, exact data
+match, document fingerprinting, ML classification.
 
 ## Milestones
 

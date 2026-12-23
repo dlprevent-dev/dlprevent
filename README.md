@@ -170,6 +170,7 @@ can judge, and it stays the operator's responsibility.
 |---|---|
 | Install, update, uninstall, mass rollout, moving the server | [docs/INSTALL.md](docs/INSTALL.md) |
 | Central server: dashboard, roles, rules, agents, NAS, API | [docs/SERVER.md](docs/SERVER.md) |
+| Content rules: patterns, actions, formats, limits | [docs/CONTENT.md](docs/CONTENT.md) |
 | Something does not work | [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md) |
 | Building, layout, tests | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) |
 | Design and decisions | [docs/DESIGN.md](docs/DESIGN.md) |
@@ -227,6 +228,11 @@ can judge, and it stays the operator's responsibility.
   Under **Monitoring → Quarantine**, administrators can restore a copy to
   its original path or permanently delete the retained copy. Files stay on
   the agent. Offline requests wait for the agent to reconnect.
+- **Content rules.** Card numbers, IBANs, ID numbers, keywords or regular
+  expressions in TXT, CSV, DOCX, XLSX, PPTX and PDF. Browser uploads and
+  pastes on Windows are refused before they are sent, copies out of protected
+  folders on Windows and Linux are reported or moved to quarantine. Only
+  masked samples are stored. [What is checked where](docs/CONTENT.md).
 - **Linux open guard.** The [dashboard and local configuration](docs/INSTALL.md#guarded-folders)
   can refuse file opens. A matching refusal in either policy wins. SFTP can stay open for
   clients you name by IP or network (agent 0.3.6 or newer).
