@@ -21,12 +21,16 @@ ring = { version = "0.17", optional = true }
 x509-parser = { version = "0.18", optional = true }
 time = { version = "0.3", optional = true }
 unicode-normalization = "0.1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
+quick-xml = { version = "0.42", optional = true }
 
 [features]
 default = []
 # The release signature (`signing`): the server checks it before staging a
 # program, the agents before swapping themselves.
 signing = ["dep:ring", "dep:sha2"]
+# A file's text for the content rules. The server only sees text.
+extract = ["dep:zip", "dep:quick-xml"]
 # What an agent needs: capture, reporting, local log. The server has no
 # use for any of it.
 net = ["signing", "dep:reqwest", "dep:rcgen", "dep:rustls-pemfile", "dep:sha2", "dep:x509-parser", "dep:time", "dep:tracing-subscriber"]

@@ -12,6 +12,8 @@ pub mod content;
 pub mod correlate;
 pub mod enforce;
 pub mod event;
+#[cfg(feature = "extract")]
+pub mod extract;
 pub mod identity;
 pub mod inbound;
 pub mod learn;
