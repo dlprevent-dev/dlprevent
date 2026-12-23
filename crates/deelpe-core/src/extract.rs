@@ -17,6 +17,8 @@ use quick_xml::events::Event;
 use serde::{Deserialize, Serialize};
 use zip::result::ZipError;
 
+mod pdf;
+
 #[derive(Debug, Clone)]
 pub struct Limits {
     /// Size of the file itself, bytes.
@@ -65,6 +67,9 @@ pub enum Reason {
     Timeout,
     #[error("not readable")]
     Io,
+    /// A PDF without any text: a scan, usually.
+    #[error("no text, only a picture")]
+    NoTextLayer,
 }
 
 pub fn extract(path: &Path, limits: &Limits) -> Extracted {
@@ -129,6 +134,25 @@ fn read(path: &Path, limits: &Limits, out: &mut Out) -> Result<(), Reason> {
     }
     if head.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") {
         return Err(compound(file, limits));
+    }
+    // Readers accept a PDF that starts a little later; so does a check that is
+    // not to be fooled by one byte in front.
+    if head[..head.len().min(1024)]
+        .windows(5)
+        .any(|w| w == b"%PDF-")
+    {
+        let mut bytes = Vec::new();
+        (&file)
+            .take(limits.file)
+            .read_to_end(&mut bytes)
+            .map_err(|_| Reason::Io)?;
+        match pdf::read(bytes, limits, out) {
+            // A text that only mentions the magic.
+            Err(Reason::Corrupt) if !head.starts_with(b"%PDF-") && out.text.is_empty() => {
+                file.seek(SeekFrom::Start(0)).map_err(|_| Reason::Io)?;
+            }
+            result => return result,
+        }
     }
     let utf16 = head.starts_with(b"\xFF\xFE") || head.starts_with(b"\xFE\xFF");
     if !utf16 && head.contains(&0) {
@@ -352,17 +376,17 @@ fn number(v: String) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::content::{Builtin, ContentRuleSpec, Matcher, Pattern};
     use std::io::Write;
     use zip::write::SimpleFileOptions;
 
     /// A file in the temp directory, gone with the value.
-    struct Fixture(std::path::PathBuf);
+    pub(crate) struct Fixture(pub(crate) std::path::PathBuf);
 
     impl Fixture {
-        fn new(bytes: &[u8]) -> Self {
+        pub(crate) fn new(bytes: &[u8]) -> Self {
             use std::sync::atomic::{AtomicU32, Ordering};
             static N: AtomicU32 = AtomicU32::new(0);
             let n = N.fetch_add(1, Ordering::Relaxed);
