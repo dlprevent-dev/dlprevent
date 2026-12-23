@@ -399,7 +399,8 @@ impl<'a> Walk<'a> {
             return;
         };
         let start = multiply(at, &s.ctm);
-        let length = start[0].hypot(start[1]);
+        // Not `hypot`: built on Debian 12 it needs glibc 2.35, EL9 has 2.34.
+        let length = (start[0] * start[0] + start[1] * start[1]).sqrt();
         let em = (length * s.size).abs();
         if let Some((x, y)) = self.end {
             let (dx, dy) = (start[4] - x, start[5] - y);
