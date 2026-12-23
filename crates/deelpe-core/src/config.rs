@@ -44,6 +44,15 @@ pub struct Config {
     /// Last successfully applied dashboard guards, retained while offline.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub central_guarded: Vec<Guard>,
+    /// What must not leave because of what it says ([`crate::content`]). From
+    /// the central server like the strict folders, kept while offline. The
+    /// Linux service reads them here; the Windows agent has its own store.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "crate::content::known_rules"
+    )]
+    pub content_rules: Vec<crate::content::ContentRule>,
 }
 
 /// A folder the kernel holds every open in until the service has answered
@@ -177,6 +186,7 @@ impl Default for Config {
             allow_processes: Default::default(),
             guarded: Vec::new(),
             central_guarded: Vec::new(),
+            content_rules: Vec::new(),
         }
     }
 }

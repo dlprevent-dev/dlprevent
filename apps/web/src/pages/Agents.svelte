@@ -617,6 +617,9 @@
                   <span class="k">Learning phase</span><span>{a.status.learn_phase}{#if daysInReview(a.status) !== null} <span class="badge warn" title="Learning ended; the agent keeps unknown traffic silent until the phase is finished.">waiting for review {daysInReview(a.status)} d</span>{/if}</span>
                   <span class="k">Sensors</span><span>{#each a.status.sensors as s}<span class="badge {s.ok ? 'ok' : 'bad'}" title={s.error ?? ''}><span class="dot"></span> {s.name}</span> {/each}</span>
                   <span class="k">Protected folders</span><span>{#each a.status.watched as w}<div class="mono">{w}</div>{:else}<span class="muted">none</span>{/each}</span>
+                  {#if a.kind !== 'windows_server'}
+                    <span class="k">Content rules</span><span>{#if a.status.content_rules?.length}{a.status.content_rules.map((e) => e === 'browser' ? 'browser uploads and pastes' : 'copies').join(', ')}{:else}<span class="muted" title={a.status.content_rules ? 'This platform cannot check contents.' : 'The agent is older than the content rules. Update it.'}>not applied</span>{/if}</span>
+                  {/if}
                   {#if a.status.shares?.length}
                     <span class="k">Shares</span>
                     <span>

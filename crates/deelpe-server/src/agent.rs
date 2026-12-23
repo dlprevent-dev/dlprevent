@@ -986,6 +986,7 @@ mod report_tests {
             arch: arch.into(),
             learn_until: None,
             guard: None,
+            content_rules: None,
         };
         let r = Report {
             api_version: Some(API_VERSION),

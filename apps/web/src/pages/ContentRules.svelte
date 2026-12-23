@@ -199,7 +199,7 @@
           {:else}Refuses the upload or paste in the browser. A copy is moved to quarantine right after it was written; an administrator can restore it.{/if}
         </div>
         <div class="checks" style="margin-top:12px">
-          {#each Object.entries({ browser: ['Uploads and pastes in the browser', 'Windows, through the browser connector.'], copy: ['Copies', 'To removable media and network drives, and out of protected folders. Windows and Linux.'] }) as [key, [label, hint]]}
+          {#each Object.entries({ browser: ['Uploads and pastes in the browser', 'Windows, through the browser connector.'], copy: ['Copies', 'Copies of files out of protected folders, checked right after they were written. Windows and Linux.'] }) as [key, [label, hint]]}
             <label class="check"><input type="checkbox" value={key} bind:group={editing.applies_to} />
               <span class="t"><b>{label}</b><span>{hint}</span></span></label>
           {/each}

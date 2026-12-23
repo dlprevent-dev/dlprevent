@@ -65,10 +65,6 @@ impl CentralConfig {
 pub struct CentralState {
     /// The central server's configuration generation last adopted.
     pub generation: i64,
-    /// Pre-upgrade agents may already have acknowledged rules they could
-    /// not interpret. Fetch a complete snapshot once on upgrade.
-    #[serde(default)]
-    pub linux_policy_loaded: bool,
     /// Folders pushed by the central server that are entered in `watched`.
     pub managed: Vec<PathBuf>,
     /// Alert ID → signature of the state last sent.

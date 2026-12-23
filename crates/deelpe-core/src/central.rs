@@ -199,6 +199,10 @@ pub struct AgentStatus {
     /// The LLM guard on this machine, if there is one that says how it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guard: Option<GuardStatus>,
+    /// Where this agent applies content rules. Empty: nowhere. `None`: an
+    /// older agent, which ignores them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_rules: Option<Vec<crate::content::Egress>>,
 }
 
 /// What `dlprevent-guard` writes into its `status.json`: the profile in force

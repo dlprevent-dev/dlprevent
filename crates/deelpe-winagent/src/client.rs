@@ -504,6 +504,7 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
                     arch: deelpe_core::central::arch().into(),
                     learn_until: s.learner.status(Utc::now()).until,
                     guard: None,
+                    content_rules: Some(vec![Egress::Browser, Egress::Copy]),
                 },
                 s.pending.clone(),
                 configured,
@@ -931,58 +932,50 @@ impl deelpe_core::pipeline::Enforcer for EndpointEnforcer<'_> {
             }
             CopyAction::Delete => {}
         }
-        match copied_file(self.ev) {
+        // Never delete anything in the protected folder itself: a mistake
+        // here would clear out the share.
+        match copied_file(self.ev).filter(|p| !self.cfg.is_watched(p)) {
             None => "copy NOT deleted: unknown target".into(),
-            Some(path) => remove_copy(path, self.cfg),
-        }
-    }
-}
-
-/// Lock and delete a copy outside the protected folders. The answer is the
-/// note for the alert.
-pub(crate) fn remove_copy(path: &std::path::Path, cfg: &Config) -> String {
-    // Never delete anything in the protected folder itself: a mistake
-    // here would clear out the share.
-    if cfg.is_watched(path) {
-        return "copy NOT deleted: unknown target".into();
-    }
-    // Lock first, then delete. The permission change gets through
-    // even while the copier still holds the file open — the deletion
-    // does not. Without it the copy would lie there readable for up
-    // to ten seconds while `delete_copy_later` tries in vain.
-    //
-    // The spelling is not enough (pentest 8840/0004): through a
-    // junction a path outside can lead into the share. Lock and
-    // delete decide on where the file really lies, see `enforce`.
-    let cfg = cfg.clone();
-    let protected: crate::enforce::Protected =
-        std::sync::Arc::new(move |p: &std::path::Path| cfg.is_watched(p));
-    use crate::enforce::Outcome;
-    let locked = match crate::enforce::lock_copy(path, &protected) {
-        Ok(Outcome::Refused(real)) => {
-            return format!(
-                "copy NOT deleted: it leads into the protected folder ({})",
-                real.display()
-            )
-        }
-        Ok(Outcome::Gone) => return "copy already gone".into(),
-        other => other,
-    };
-    match crate::enforce::delete_copy(path, &protected) {
-        Ok(Outcome::Refused(real)) => format!(
-            "copy NOT deleted: it leads into the protected folder ({})",
-            real.display()
-        ),
-        Ok(Outcome::Gone) => "copy already gone".into(),
-        Ok(Outcome::Done) => "copy deleted".into(),
-        // The copier still holds the file open; keep trying in
-        // the background. Until then nobody gets at it any more.
-        Err(e) => {
-            crate::enforce::delete_copy_later(path.to_path_buf(), protected);
-            match locked {
-                Ok(_) => format!("copy locked, deletion pending ({e})"),
-                Err(le) => {
-                    format!("copy NOT deleted ({e}) and NOT locked ({le}), retrying")
+            // Lock first, then delete. The permission change gets through
+            // even while the copier still holds the file open — the deletion
+            // does not. Without it the copy would lie there readable for up
+            // to ten seconds while `delete_copy_later` tries in vain.
+            Some(path) => {
+                // The spelling is not enough (pentest 8840/0004): through a
+                // junction a path outside can lead into the share. Lock and
+                // delete decide on where the file really lies, see `enforce`.
+                let cfg = self.cfg.clone();
+                let protected: crate::enforce::Protected =
+                    std::sync::Arc::new(move |p: &std::path::Path| cfg.is_watched(p));
+                use crate::enforce::Outcome;
+                let locked = match crate::enforce::lock_copy(path, &protected) {
+                    Ok(Outcome::Refused(real)) => {
+                        return format!(
+                            "copy NOT deleted: it leads into the protected folder ({})",
+                            real.display()
+                        )
+                    }
+                    Ok(Outcome::Gone) => return "copy already gone".into(),
+                    other => other,
+                };
+                match crate::enforce::delete_copy(path, &protected) {
+                    Ok(Outcome::Refused(real)) => format!(
+                        "copy NOT deleted: it leads into the protected folder ({})",
+                        real.display()
+                    ),
+                    Ok(Outcome::Gone) => "copy already gone".into(),
+                    Ok(Outcome::Done) => "copy deleted".into(),
+                    // The copier still holds the file open; keep trying in
+                    // the background. Until then nobody gets at it any more.
+                    Err(e) => {
+                        crate::enforce::delete_copy_later(path.to_path_buf(), protected);
+                        match locked {
+                            Ok(_) => format!("copy locked, deletion pending ({e})"),
+                            Err(le) => {
+                                format!("copy NOT deleted ({e}) and NOT locked ({le}), retrying")
+                            }
+                        }
+                    }
                 }
             }
         }

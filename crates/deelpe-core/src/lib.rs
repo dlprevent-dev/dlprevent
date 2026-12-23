@@ -9,6 +9,7 @@ pub mod allow;
 pub mod central;
 pub mod config;
 pub mod content;
+pub mod copies;
 pub mod correlate;
 pub mod enforce;
 pub mod event;

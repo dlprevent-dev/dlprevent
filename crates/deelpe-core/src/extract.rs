@@ -232,7 +232,7 @@ fn plain(file: File, out: &mut Out) -> Result<(), Reason> {
         .read_to_end(&mut bytes)
         .map_err(|_| Reason::Io)?;
     let utf16 = |bytes: &[u8], unit: fn([u8; 2]) -> u16| {
-        let units = bytes.chunks_exact(2).map(|b| unit([b[0], b[1]]));
+        let units = bytes.as_chunks::<2>().0.iter().map(|b| unit(*b));
         char::decode_utf16(units)
             .map(|c| c.unwrap_or('\u{FFFD}'))
             .collect::<String>()

@@ -2,6 +2,8 @@
 //! else is CLI.
 
 mod cage;
+#[cfg(target_os = "linux")]
+mod copies;
 mod daemon;
 mod guard;
 #[cfg(target_os = "linux")]
