@@ -108,8 +108,8 @@ For a Linux host that runs **Hermes**:
 For larger organisations, an **[enterprise edition](#enterprise-edition)**
 adds four-eyes approval, legal hold, alert retention past ten years, a
 tamper-evident audit chain, SIEM and ticket connectors, compliance reports,
-and a watchlist that tells HR or management at once when someone who has
-given notice takes data along.
+agent updates that go to pilot devices first, and a watchlist that tells HR
+or management at once when someone who has given notice takes data along.
 
 **Language:** English throughout — app, dashboard, command line, protocol,
 this documentation and the comments in the source.

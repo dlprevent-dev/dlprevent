@@ -96,4 +96,4 @@ fi
 
 echo
 echo "$TAG published."
-echo "In the dashboard: Agents -> Check now -> Fetch. Then it rolls out as configured."
+echo "In the dashboard: Agents -> Updates -> Check now -> Fetch. Then it rolls out by the plan there."
