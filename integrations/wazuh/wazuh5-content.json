@@ -1,0 +1,745 @@
+{
+ "integration": {
+  "category": "security",
+  "enabled": true,
+  "metadata": {
+   "title": "dlprevent",
+   "author": "DLPrevent",
+   "description": "Data loss prevention: alerts and audit log of DLPrevent.",
+   "references": [
+    "https://github.com/dlprevent-dev/dlprevent/tree/main/integrations/wazuh"
+   ]
+  }
+ },
+ "decoder": {
+  "name": "decoder/dlprevent/0",
+  "enabled": true,
+  "metadata": {
+   "title": "DLPrevent events",
+   "author": "DLPrevent",
+   "description": "Alerts, audit log and fetch errors of DLPrevent, one JSON object per line.",
+   "module": "dlprevent",
+   "references": [
+    "https://github.com/dlprevent-dev/dlprevent/tree/main/integrations/wazuh"
+   ],
+   "versions": [
+    "DLPrevent 0.3.8"
+   ]
+  },
+  "check": [
+   {
+    "event.original": "starts_with('{\"dlprevent\":')"
+   }
+  ],
+  "normalize": [
+   {
+    "map": [
+     {
+      "_dlp": "parse_json($event.original)"
+     },
+     {
+      "observer.vendor": "DLPrevent"
+     },
+     {
+      "observer.product": "DLPrevent"
+     },
+     {
+      "observer.type": "dlp"
+     }
+    ]
+   },
+   {
+    "check": [
+     {
+      "_dlp.dlprevent.alert": "is_object()"
+     }
+    ],
+    "map": [
+     {
+      "event.dataset": "dlprevent.alert"
+     },
+     {
+      "event.kind": "alert"
+     },
+     {
+      "event.action": "$_dlp.dlprevent.alert.verdict"
+     },
+     {
+      "event.id": "to_string($_dlp.dlprevent.alert.id)"
+     },
+     {
+      "event.start": "$_dlp.dlprevent.alert.at"
+     },
+     {
+      "event.reason": "$_dlp.dlprevent.alert.reason"
+     },
+     {
+      "event.url": "$_dlp.dlprevent.alert.link"
+     },
+     {
+      "host.name": "$_dlp.dlprevent.alert.origin"
+     },
+     {
+      "user.name": "$_dlp.dlprevent.alert.user"
+     },
+     {
+      "process.name": "$_dlp.dlprevent.alert.process"
+     },
+     {
+      "file.path": "$_dlp.dlprevent.alert.path"
+     },
+     {
+      "source.bytes": "$_dlp.dlprevent.alert.bytes"
+     },
+     {
+      "destination.address": "$_dlp.dlprevent.alert.remote"
+     },
+     {
+      "rule.name": "$_dlp.dlprevent.alert.rule"
+     },
+     {
+      "related.user": "array_append_any($user.name)"
+     },
+     {
+      "related.hosts": "array_append_any($host.name)"
+     }
+    ]
+   },
+   {
+    "check": [
+     {
+      "_dlp.dlprevent.alert.via": "starts_with('LLM guard:')"
+     }
+    ],
+    "map": [
+     {
+      "event.code": "llm-guard"
+     },
+     {
+      "message": "$_dlp.dlprevent.alert.via"
+     }
+    ]
+   },
+   {
+    "check": [
+     {
+      "destination.address": "exists()"
+     }
+    ],
+    "parse|destination.address": [
+     "[<destination.ip>]:<destination.port>",
+     "<destination.ip>:<destination.port>",
+     "<destination.ip>"
+    ]
+   },
+   {
+    "check": [
+     {
+      "_dlp.dlprevent.audit": "is_object()"
+     }
+    ],
+    "map": [
+     {
+      "event.dataset": "dlprevent.audit"
+     },
+     {
+      "event.kind": "event"
+     },
+     {
+      "event.action": "$_dlp.dlprevent.audit.action"
+     },
+     {
+      "event.id": "to_string($_dlp.dlprevent.audit.id)"
+     },
+     {
+      "user.name": "$_dlp.dlprevent.audit.user"
+     },
+     {
+      "related.user": "array_append_any($user.name)"
+     }
+    ]
+   },
+   {
+    "check": [
+     {
+      "_dlp.dlprevent.feed.error": "is_string()"
+     }
+    ],
+    "map": [
+     {
+      "event.dataset": "dlprevent.feed"
+     },
+     {
+      "event.kind": "pipeline_error"
+     },
+     {
+      "error.message": "$_dlp.dlprevent.feed.error"
+     }
+    ]
+   }
+  ]
+ },
+ "rules": [
+  {
+   "metadata": {
+    "title": "DLPrevent: notice ({{ event.action }}) on {{ host.name }}",
+    "author": "DLPrevent",
+    "description": "Reported, but no alarm.",
+    "references": [
+     "https://github.com/dlprevent-dev/dlprevent/tree/main/integrations/wazuh"
+    ]
+   },
+   "enabled": true,
+   "status": "stable",
+   "level": "informational",
+   "logsource": {
+    "product": "dlprevent"
+   },
+   "detection": {
+    "condition": "selection and not alarm and not guard",
+    "selection": {
+     "event.dataset": "dlprevent.alert"
+    },
+    "alarm": {
+     "event.action": [
+      "deviation",
+      "hard_limit",
+      "denied"
+     ]
+    },
+    "guard": {
+     "event.code": "llm-guard"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "title": "DLPrevent: unusual data flow on {{ host.name }}, process {{ process.name }}",
+    "author": "DLPrevent",
+    "description": "Unlike the learned behaviour.",
+    "references": [
+     "https://github.com/dlprevent-dev/dlprevent/tree/main/integrations/wazuh"
+    ]
+   },
+   "enabled": true,
+   "status": "stable",
+   "level": "high",
+   "logsource": {
+    "product": "dlprevent"
+   },
+   "detection": {
+    "condition": "selection and not guard",
+    "selection": {
+     "event.dataset": "dlprevent.alert",
+     "event.action": "deviation"
+    },
+    "guard": {
+     "event.code": "llm-guard"
+    }
+   },
+   "mitre": {
+    "tactic": {
+     "id": [
+      "TA0010"
+     ],
+     "name": [
+      "Exfiltration"
+     ]
+    },
+    "technique": {
+     "id": [
+      "T1048"
+     ],
+     "name": [
+      "Exfiltration Over Alternative Protocol"
+     ]
+    }
+   }
+  },
+  {
+   "metadata": {
+    "title": "DLPrevent: too many files read in {{ file.path }} on {{ host.name }}",
+    "author": "DLPrevent",
+    "description": "A user went over the fixed limit of a folder.",
+    "references": [
+     "https://github.com/dlprevent-dev/dlprevent/tree/main/integrations/wazuh"
+    ]
+   },
+   "enabled": true,
+   "status": "stable",
+   "level": "high",
+   "logsource": {
+    "product": "dlprevent"
+   },
+   "detection": {
+    "condition": "selection and not guard",
+    "selection": {
+     "event.dataset": "dlprevent.alert",
+     "event.action": "hard_limit"
+    },
+    "guard": {
+     "event.code": "llm-guard"
+    }
+   },
+   "mitre": {
+    "tactic": {
+     "id": [
+      "TA0009"
+     ],
+     "name": [
+      "Collection"
+     ]
+    },
+    "technique": {
+     "id": [
+      "T1039"
+     ],
+     "name": [
+      "Data from Network Shared Drive"
+     ]
+    }
+   }
+  },
+  {
+   "metadata": {
+    "title": "DLPrevent: forbidden destination or access on {{ host.name }}, process {{ process.name }}",
+    "author": "DLPrevent",
+    "description": "A strict folder: the destination or the program is not allowed.",
+    "references": [
+     "https://github.com/dlprevent-dev/dlprevent/tree/main/integrations/wazuh"
+    ]
+   },
+   "enabled": true,
+   "status": "stable",
+   "level": "high",
+   "logsource": {
+    "product": "dlprevent"
+   },
+   "detection": {
+    "condition": "selection and not guard",
+    "selection": {
+     "event.dataset": "dlprevent.alert",
+     "event.action": "denied"
+    },
+    "guard": {
+     "event.code": "llm-guard"
+    }
+   },
+   "mitre": {
+    "tactic": {
+     "id": [
+      "TA0010"
+     ],
+     "name": [
+      "Exfiltration"
+     ]
+    },
+    "technique": {
+     "id": [
+      "T1048"
+     ],
+     "name": [
+      "Exfiltration Over Alternative Protocol"
+     ]
+    }
+   }
+  },
+  {
+   "metadata": {
+    "title": "DLPrevent: {{ message }} on {{ host.name }}",
+    "author": "DLPrevent",
+    "description": "The LLM guard found something between an AI agent and its model.",
+    "references": [
+     "https://github.com/dlprevent-dev/dlprevent/tree/main/integrations/wazuh"
+    ]
+   },
+   "enabled": true,
+   "status": "stable",
+   "level": "high",
+   "logsource": {
+    "product": "dlprevent"
+   },
+   "detection": {
+    "condition": "selection",
+    "selection": {
+     "event.dataset": "dlprevent.alert",
+     "event.code": "llm-guard"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "title": "DLPrevent: alerts are not being fetched: {{ error.message }}",
+    "author": "DLPrevent",
+    "description": "The fetch script cannot reach or read the central server.",
+    "references": [
+     "https://github.com/dlprevent-dev/dlprevent/tree/main/integrations/wazuh"
+    ]
+   },
+   "enabled": true,
+   "status": "stable",
+   "level": "medium",
+   "logsource": {
+    "product": "dlprevent"
+   },
+   "detection": {
+    "condition": "selection",
+    "selection": {
+     "event.dataset": "dlprevent.feed"
+    }
+   }
+  },
+  {
+   "metadata": {
+    "title": "DLPrevent audit: {{ event.action }} by {{ user.name }}",
+    "author": "DLPrevent",
+    "description": "Any other entry of the audit log (Enterprise).",
+    "references": [
+     "https://github.com/dlprevent-dev/dlprevent/tree/main/integrations/wazuh"
+    ]
+   },
+   "enabled": true,
+   "status": "stable",
+   "level": "informational",
+   "logsource": {
+    "product": "dlprevent"
+   },
+   "detection": {
+    "condition": "selection and not other",
+    "selection": {
+     "event.dataset": "dlprevent.audit"
+    },
+    "other": {
+     "event.action": [
+      "login_failed",
+      "agent_revoke",
+      "agent_delete",
+      "rule_delete",
+      "source_delete",
+      "guard_profile_delete",
+      "connector_update",
+      "connector_delete",
+      "siem_update",
+      "user_create",
+      "second_factor_reset",
+      "totp_disable",
+      "passkey_remove",
+      "sso_update",
+      "api_key_create"
+     ]
+    }
+   }
+  },
+  {
+   "metadata": {
+    "title": "DLPrevent: failed dashboard sign-in",
+    "author": "DLPrevent",
+    "description": "Wrong password or second factor on the dashboard.",
+    "references": [
+     "https://github.com/dlprevent-dev/dlprevent/tree/main/integrations/wazuh"
+    ]
+   },
+   "enabled": true,
+   "status": "stable",
+   "level": "low",
+   "logsource": {
+    "product": "dlprevent"
+   },
+   "detection": {
+    "condition": "selection",
+    "selection": {
+     "event.dataset": "dlprevent.audit",
+     "event.action": "login_failed"
+    }
+   },
+   "mitre": {
+    "tactic": {
+     "id": [
+      "TA0006"
+     ],
+     "name": [
+      "Credential Access"
+     ]
+    },
+    "technique": {
+     "id": [
+      "T1110"
+     ],
+     "name": [
+      "Brute Force"
+     ]
+    }
+   }
+  },
+  {
+   "metadata": {
+    "title": "DLPrevent: protection or reporting changed: {{ event.action }} by {{ user.name }}",
+    "author": "DLPrevent",
+    "description": "An agent, a rule or a connector was removed or changed.",
+    "references": [
+     "https://github.com/dlprevent-dev/dlprevent/tree/main/integrations/wazuh"
+    ]
+   },
+   "enabled": true,
+   "status": "stable",
+   "level": "high",
+   "logsource": {
+    "product": "dlprevent"
+   },
+   "detection": {
+    "condition": "selection",
+    "selection": {
+     "event.dataset": "dlprevent.audit",
+     "event.action": [
+      "agent_revoke",
+      "agent_delete",
+      "rule_delete",
+      "source_delete",
+      "guard_profile_delete",
+      "connector_update",
+      "connector_delete",
+      "siem_update"
+     ]
+    }
+   },
+   "mitre": {
+    "tactic": {
+     "id": [
+      "TA0005"
+     ],
+     "name": [
+      "Defense Evasion"
+     ]
+    },
+    "technique": {
+     "id": [
+      "T1562"
+     ],
+     "name": [
+      "Impair Defenses"
+     ]
+    }
+   }
+  },
+  {
+   "metadata": {
+    "title": "DLPrevent: account or sign-in changed: {{ event.action }} by {{ user.name }}",
+    "author": "DLPrevent",
+    "description": "A user, a second factor, single sign-on or an API key was changed.",
+    "references": [
+     "https://github.com/dlprevent-dev/dlprevent/tree/main/integrations/wazuh"
+    ]
+   },
+   "enabled": true,
+   "status": "stable",
+   "level": "medium",
+   "logsource": {
+    "product": "dlprevent"
+   },
+   "detection": {
+    "condition": "selection",
+    "selection": {
+     "event.dataset": "dlprevent.audit",
+     "event.action": [
+      "user_create",
+      "second_factor_reset",
+      "totp_disable",
+      "passkey_remove",
+      "sso_update",
+      "api_key_create"
+     ]
+    }
+   },
+   "mitre": {
+    "tactic": {
+     "id": [
+      "TA0003"
+     ],
+     "name": [
+      "Persistence"
+     ]
+    },
+    "technique": {
+     "id": [
+      "T1098"
+     ],
+     "name": [
+      "Account Manipulation"
+     ]
+    }
+   }
+  }
+ ],
+ "monitors": [
+  {
+   "type": "monitor",
+   "monitor_type": "bucket_level_monitor",
+   "name": "DLPrevent: several alarms for one user",
+   "enabled": true,
+   "schedule": {
+    "period": {
+     "interval": 1,
+     "unit": "MINUTES"
+    }
+   },
+   "inputs": [
+    {
+     "search": {
+      "indices": [
+       "wazuh-findings-v5-security*"
+      ],
+      "query": {
+       "size": 0,
+       "query": {
+        "bool": {
+         "filter": [
+          {
+           "term": {
+            "event.dataset": "dlprevent.alert"
+           }
+          },
+          {
+           "terms": {
+            "event.action": [
+             "deviation",
+             "hard_limit",
+             "denied"
+            ]
+           }
+          },
+          {
+           "range": {
+            "@timestamp": {
+             "gte": "{{period_end}}||-12m",
+             "lte": "{{period_end}}",
+             "format": "epoch_millis"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "aggregations": {
+        "by": {
+         "composite": {
+          "sources": [
+           {
+            "key": {
+             "terms": {
+              "field": "user.name"
+             }
+            }
+           }
+          ]
+         }
+        }
+       }
+      }
+     }
+    }
+   ],
+   "triggers": [
+    {
+     "bucket_level_trigger": {
+      "name": "3 or more in 12 minutes",
+      "severity": "1",
+      "condition": {
+       "buckets_path": {
+        "n": "_count"
+       },
+       "parent_bucket_path": "by",
+       "script": {
+        "source": "params.n >= 3",
+        "lang": "painless"
+       }
+      },
+      "actions": []
+     }
+    }
+   ]
+  },
+  {
+   "type": "monitor",
+   "monitor_type": "bucket_level_monitor",
+   "name": "DLPrevent: repeated failed dashboard sign-ins",
+   "enabled": true,
+   "schedule": {
+    "period": {
+     "interval": 1,
+     "unit": "MINUTES"
+    }
+   },
+   "inputs": [
+    {
+     "search": {
+      "indices": [
+       "wazuh-findings-v5-security*"
+      ],
+      "query": {
+       "size": 0,
+       "query": {
+        "bool": {
+         "filter": [
+          {
+           "term": {
+            "event.dataset": "dlprevent.audit"
+           }
+          },
+          {
+           "term": {
+            "event.action": "login_failed"
+           }
+          },
+          {
+           "range": {
+            "@timestamp": {
+             "gte": "{{period_end}}||-7m",
+             "lte": "{{period_end}}",
+             "format": "epoch_millis"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "aggregations": {
+        "by": {
+         "composite": {
+          "sources": [
+           {
+            "key": {
+             "terms": {
+              "field": "event.action"
+             }
+            }
+           }
+          ]
+         }
+        }
+       }
+      }
+     }
+    }
+   ],
+   "triggers": [
+    {
+     "bucket_level_trigger": {
+      "name": "5 or more in 7 minutes",
+      "severity": "2",
+      "condition": {
+       "buckets_path": {
+        "n": "_count"
+       },
+       "parent_bucket_path": "by",
+       "script": {
+        "source": "params.n >= 5",
+        "lang": "painless"
+       }
+      },
+      "actions": []
+     }
+    }
+   ]
+  }
+ ]
+}

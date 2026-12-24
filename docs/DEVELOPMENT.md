@@ -199,10 +199,11 @@ with the `CREATEDB` right (only `central_wire.rs` runs without one); see
 `crates/deelpe/tests/central_live.rs` runs only with `DEELPE_TEST_CENTRAL_*`
 set, against a real instance, and is skipped otherwise.
 
-The Wazuh integration has its own two tests, which CI does not run:
-`python3 integrations/wazuh/test_alerts.py` (needs `openssl`) and
-`test_rules.py` beside it, against a running Wazuh manager container. Run
-them after a change there, and after one to the fields of `/api/alerts`.
+The Wazuh integration has its own tests, which CI does not run:
+`python3 integrations/wazuh/test_alerts.py` (needs `openssl`), and beside it
+`test_rules.py` against a Wazuh 4.x manager and `test_wazuh5.py` against a
+5.0 indexer. Run them after a change there, and after one to the fields of
+`/api/alerts`.
 
 **Whoever touches `crates/deelpe-winagent` or `crates/deelpe-sensors/src/windows`
 runs `cargo win`.** Fourteen of the Windows agent's sixteen modules carry
