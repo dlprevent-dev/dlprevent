@@ -23,7 +23,9 @@ sha2 = "0.11"
 # the bundled one: bundled needs a C cross compiler even for `cargo linux`,
 # which only type-checks. libsqlite3-0 is on every Debian/Ubuntu anyway; the
 # package declares it. The version matches libsqlite3-sys, which sqlx
-# already pulls into the lockfile.
+# already pulls into the lockfile. Stay below 0.41: from there on it wants a
+# system SQLite of 3.45.3, EL9 has 3.34.1. RUSTSEC-2026-0459 is about the
+# SQLite bundled in libsqlite3-sys, which is not built here.
 rusqlite = "0.39"
 
 [target.'cfg(windows)'.dependencies]

@@ -31,7 +31,6 @@ hyper = { version = "1", features = ["server", "http1"] }
 hyper-util = { version = "0.1", features = ["server", "server-auto", "service", "tokio", "http1"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["cors", "trace"] }
-rustls-pemfile = "2"
 x509-parser = "0.18"
 clap = { version = "4", features = ["derive", "env"] }
 sha2 = "0.11"

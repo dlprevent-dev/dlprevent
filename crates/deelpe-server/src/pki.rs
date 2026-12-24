@@ -7,7 +7,7 @@ use rcgen::{
     BasicConstraints, CertificateParams, CertificateSigningRequestParams, DnType,
     ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair, KeyUsagePurpose,
 };
-use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig};
 use sha2::{Digest, Sha256};
@@ -189,18 +189,13 @@ impl Pki {
 }
 
 pub fn pem_to_der(pem: &str) -> Result<Vec<u8>> {
-    let mut r = std::io::Cursor::new(pem.as_bytes());
-    let certs: Vec<_> = rustls_pemfile::certs(&mut r).collect::<std::result::Result<_, _>>()?;
-    certs
-        .into_iter()
-        .next()
-        .map(|c| c.to_vec())
-        .ok_or_else(|| anyhow!("no certificate in the PEM"))
+    let cert = CertificateDer::from_pem_slice(pem.as_bytes())
+        .map_err(|e| anyhow!("no certificate in the PEM: {e}"))?;
+    Ok(cert.to_vec())
 }
 
 fn private_key_from_pem(pem: &str) -> Result<PrivateKeyDer<'static>> {
-    let mut r = std::io::Cursor::new(pem.as_bytes());
-    rustls_pemfile::private_key(&mut r)?.ok_or_else(|| anyhow!("no key in the PEM"))
+    PrivateKeyDer::from_pem_slice(pem.as_bytes()).map_err(|e| anyhow!("no key in the PEM: {e}"))
 }
 
 /// Is the existing server certificate still good? It has to carry all the

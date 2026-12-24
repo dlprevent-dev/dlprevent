@@ -86,7 +86,10 @@ impl Sensor for Fanotify {
             marked.len(),
             marked.join(" ")
         );
-        let afd = AsyncFd::new(fan).context("fanotify descriptor into the reactor")?;
+        // SAFETY: the `OwnedFd` moves in, so the descriptor stays open and the
+        // same until the `AsyncFd` is dropped.
+        let afd =
+            unsafe { AsyncFd::register(fan) }.context("fanotify descriptor into the reactor")?;
         let mut ctx = Ctx::default();
         let mut buf = vec![0u8; 64 * 1024];
         let mut marked = marked;

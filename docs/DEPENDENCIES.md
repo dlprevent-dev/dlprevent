@@ -8,7 +8,7 @@ Snapshot: 2026-12-24, workspace version 0.3.8. Declared = the range in the
 manifest, Resolved = what `Cargo.lock` / `package-lock.json` currently pin.
 Regenerate with the commands at the bottom.
 
-Transitive packages are not listed: 417 crates in `Cargo.lock`, 85 entries in
+Transitive packages are not listed: 417 crates in `Cargo.lock`, 87 entries in
 `apps/web/package-lock.json`.
 
 ## Artifacts
@@ -33,9 +33,9 @@ index below.
 |---|---|---|---|
 | anyhow | 1 | 1.0.104 | |
 | serde | 1 | 1.0.229 | derive |
-| serde_json | 1 | 1.0.151 | |
+| serde_json | 1 | 1.0.157 | |
 | thiserror | 1 | 1.0.69 | |
-| tokio | 1 | 1.53.1 | rt-multi-thread, macros, process, io-util, net, time, sync, signal |
+| tokio | 1 | 1.55.0 | rt-multi-thread, macros, process, io-util, net, time, sync, signal |
 | tracing | 0.1 | 0.1.44 | |
 | regex | 1 | 1.13.1 | |
 | tracing-subscriber | 0.3 | 0.3.23 | env-filter |
@@ -65,7 +65,7 @@ and `sha2` sit in the smaller `signing` feature (release signatures), which
 |---|---|---|---|
 | reqwest | 0.13 | 0.13.4 | rustls, json (no default) |
 | rcgen | 0.14 | 0.14.10 | ring, pem (no default) |
-| rustls-pemfile | 2 | 2.2.0 | |
+| rustls-pki-types | 1 | 1.15.1 | std |
 | sha2 | 0.11.0 | 0.11.0 | |
 | ring | 0.17 | 0.17.14 | |
 | x509-parser | 0.18 | 0.18.1 | |
@@ -79,7 +79,7 @@ Workspace: anyhow, serde_json, tokio, tracing, chrono. Plus `deelpe-core`.
 | Package | Declared | Resolved | Target |
 |---|---|---|---|
 | async-trait | 0.1 | 0.1.92 | all |
-| libc | 0.2 | 0.2.189 | `cfg(target_os = "linux")` |
+| libc | 0.2 | 0.2.192 | `cfg(target_os = "linux")` |
 | sha2 | 0.11 | 0.11.0 | `cfg(target_os = "linux")` |
 | rusqlite | 0.39 | 0.39.0 | `cfg(target_os = "linux")` |
 | windows | 0.62.2 | 0.62.2 | `cfg(windows)` |
@@ -105,7 +105,7 @@ chrono. Plus `deelpe-core` (features `net`, `extract`) and `deelpe-sensors`.
 | clap | 4 | 4.6.6 | derive |
 | owo-colors | 4 | 4.4.0 | terminal colour |
 | comfy-table | 7 | 7.2.2 | terminal tables |
-| libc | 0.2 | 0.2.189 | |
+| libc | 0.2 | 0.2.192 | |
 | sha2 | 0.11.0 | 0.11.0 | |
 | tempfile | 3 | 3.27.0 | dev-dependency only |
 
@@ -148,9 +148,8 @@ chrono. Plus `deelpe-core` (feature `signing`, without `net`).
 | tower | 0.5 | 0.5.3 | util |
 | tower-http | 0.7 | 0.7.1 | cors, trace |
 | sqlx | 0.9 | 0.9.0 | Postgres (runtime-tokio, tls-rustls, uuid, chrono, json, migrate, macros) |
-| rustls | 0.23 | 0.23.43 | ring, std, tls12 |
+| rustls | 0.23 | 0.23.47 | ring, std, tls12 |
 | tokio-rustls | 0.26 | 0.26.5 | ring |
-| rustls-pemfile | 2 | 2.2.0 | |
 | rustls-pki-types | 1 | 1.15.1 | std |
 | rcgen | 0.14 | 0.14.10 | x509-parser |
 | x509-parser | 0.18 | 0.18.1 | agent certificates |
@@ -163,7 +162,7 @@ chrono. Plus `deelpe-core` (feature `signing`, without `net`).
 | webauthn-rs | 0.5 | 0.5.5 | passkeys — **links OpenSSL dynamically** |
 | reqwest | 0.13 | 0.13.4 | AbuseIPDB, single sign-on, release check, assistant (rustls-no-provider, json, form) |
 | base64 | 0.22 | 0.22.1 | single sign-on (ID token, PKCE), release signature sent to the agents |
-| lettre | 0.11 | 0.11.23 | SMTP (smtp-transport, builder, tokio1, tokio1-rustls-tls, hostname) |
+| lettre | 0.11 | 0.11.26 | SMTP (smtp-transport, builder, tokio1, tokio1-rustls-tls, hostname) |
 | rust-embed | 8 | 8.12.0 | serves the built dashboard |
 | mime_guess | 2 | 2.0.5 | |
 | uuid | 1 | 1.26.0 | v4, serde |
@@ -190,7 +189,7 @@ rebuilding the server image — see the Docker build below.
 |---|---|---|---|
 | svelte | ^5.57.0 | 5.57.0 | devDependency |
 | @sveltejs/vite-plugin-svelte | ^7.3.0 | 7.3.0 | devDependency |
-| vite | ^8.2.2 | 8.2.2 | devDependency |
+| vite | ^8.2.5 | 8.4.6 | devDependency |
 | typescript | ^7.0.2 | 7.0.2 | devDependency |
 
 No runtime dependencies. Tests run on the Node built-in test runner
@@ -228,7 +227,7 @@ Swift/Xcode, nothing else.
 | thiserror, unicode-normalization, regex (via deelpe-core) | ✅ | ✅ | ✅ |
 | clap | ✅ | ✅ | ✅ |
 | sha2 | ✅ | ✅ | ✅ |
-| reqwest, rcgen, rustls-pemfile, ring, x509-parser, time | ✅ (core/net) | ✅ (core/net) | ✅ (direct) |
+| reqwest, rcgen, rustls-pki-types, ring, x509-parser, time | ✅ (core/net) | ✅ (core/net) | ✅ (direct) |
 | zip, quick-xml, lopdf | ✅ (core/extract) | ✅ (core/extract) | — |
 | async-trait (via deelpe-sensors) | ✅ | ✅ | — |
 | libc | ✅ | — | — |

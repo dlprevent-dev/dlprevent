@@ -47,13 +47,10 @@ pub fn sha256_hex(data: &[u8]) -> String {
 }
 
 fn pem_first_der(pem: &str) -> Result<Vec<u8>> {
-    let mut r = std::io::Cursor::new(pem.as_bytes());
-    let certs: Vec<_> = rustls_pemfile::certs(&mut r).collect::<std::result::Result<_, _>>()?;
-    certs
-        .into_iter()
-        .next()
-        .map(|c| c.to_vec())
-        .ok_or_else(|| anyhow!("no certificate in the PEM"))
+    use rustls_pki_types::{pem::PemObject, CertificateDer};
+    let cert = CertificateDer::from_pem_slice(pem.as_bytes())
+        .map_err(|e| anyhow!("no certificate in the PEM: {e}"))?;
+    Ok(cert.to_vec())
 }
 
 /// Expiry of the agent's own certificate. The agent reads it from the
