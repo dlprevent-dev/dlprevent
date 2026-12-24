@@ -154,7 +154,7 @@ pub(super) async fn request_update(
             "no agent program uploaded yet — upload it under Agents first",
         ));
     }
-    sqlx::query("UPDATE agents SET update_requested = now() WHERE id = $1")
+    sqlx::query("UPDATE agents SET update_requested = now(), update_sent_at = NULL, update_sent_sha = NULL WHERE id = $1")
         .bind(id)
         .execute(&st.pool)
         .await?;
@@ -334,7 +334,7 @@ pub(super) async fn bulk(
             if able.is_empty() {
                 0
             } else {
-                sqlx::query("UPDATE agents SET update_requested = now() WHERE id = ANY($1)").bind(&able).execute(&st.pool).await?.rows_affected()
+                sqlx::query("UPDATE agents SET update_requested = now(), update_sent_at = NULL, update_sent_sha = NULL WHERE id = ANY($1)").bind(&able).execute(&st.pool).await?.rows_affected()
             }
         }
         BulkAction::Revoke => sqlx::query("UPDATE agents SET revoked_at = now() WHERE id = ANY($1) AND revoked_at IS NULL")

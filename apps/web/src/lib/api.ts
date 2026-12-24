@@ -240,9 +240,32 @@ export const UPDATE_GRACE_MS = 90_000;
  *  has to go onto the devices by hand — after that it works from here.
  *  Without this indicator it would say "Update sent" forever and nobody
  *  would know what they were waiting for. */
-export function updateStuck(agent: { update_requested: string | null; last_seen: string | null }): boolean {
-  if (!agent.update_requested || !agent.last_seen) return false;
-  return new Date(agent.last_seen).getTime() - new Date(agent.update_requested).getTime() > UPDATE_GRACE_MS;
+export function updateStuck(agent: { update_requested: string | null; update_sent_at?: string | null; last_seen: string | null }): boolean {
+  // The plan sends without an order on the row; then only the first is set.
+  const since = agent.update_sent_at ?? agent.update_requested;
+  if (!since || !agent.last_seen) return false;
+  return new Date(agent.last_seen).getTime() - new Date(since).getTime() > UPDATE_GRACE_MS;
+}
+
+/** Why this agent needs a human, most urgent first; empty when it does not.
+ *  Everything here is already in the agent's report, but was spread over a
+ *  tooltip, an expanded row and a button label. `update`: it also stands in
+ *  the way of an update. */
+export function attention(a: Agent, now = Date.now()): { short: string; what: string; update?: boolean }[] {
+  if (a.revoked_at) return [];
+  const out: { short: string; what: string; update?: boolean }[] = [];
+  if (certState(a.cert_not_after) === 'expired') out.push({ short: 'certificate expired', what: 'It can no longer connect. Enroll the device again, then revoke and delete this entry.', update: true });
+  if (!a.online) out.push({ short: 'offline', what: `Last report ${ago(a.last_seen)}. It updates when it is back and the plan allows it.`, update: true });
+  for (const s of a.status?.sensors ?? []) {
+    if (s.ok) continue;
+    out.push(s.name === 'self-update'
+      ? { short: 'cannot update itself', what: s.error ?? 'The service account may not replace the program.', update: true }
+      : { short: `${s.name} not working`, what: s.error ?? 'The sensor reports a problem.' });
+  }
+  if (updateStuck(a)) out.push({ short: 'update not picked up', what: 'It reported since and did not act on the order. Its log says why; a version from before self-update has to be replaced by hand once.', update: true });
+  const review = daysInReview(a.status, now);
+  if (review !== null && review >= 7) out.push({ short: `in review for ${review} d`, what: 'Unknown traffic stays silent until the learning phase is finished.' });
+  return out;
 }
 
 /** Verdicts in the order they should appear in the filter: first what

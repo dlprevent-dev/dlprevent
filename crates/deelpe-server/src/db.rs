@@ -150,11 +150,10 @@ pub struct AgentSettings {
     pub learn_days: i64,
     pub learn_push_enabled: bool,
     pub allow_processes: String,
-    /// May the server tell an agent to fetch the program staged here and
-    /// replace itself with it?
-    /// Off by default: whoever switches this on swaps the program on every
-    /// machine in the company.
-    pub agent_update_enabled: bool,
+    /// When the agents are told to fetch the program staged here and replace
+    /// themselves with it. By hand only, by default: anything else swaps the
+    /// program on every machine in the company.
+    pub rollout: crate::rollout::Current,
     /// Cloud-management enrollment tokens the agent writes into the Chrome and
     /// Edge policy keys so those browsers honour the content-analysis
     /// connectors. Empty = not enrolled.
@@ -163,19 +162,18 @@ pub struct AgentSettings {
 }
 
 pub async fn agent_settings(pool: &PgPool) -> Result<AgentSettings> {
-    const KEYS: [&str; 8] = [
+    const KEYS: [&str; 7] = [
         "config_generation",
         "report_interval_secs",
         "learn_days",
         "learn_push_enabled",
         "allow_processes",
-        "agent_update_enabled",
         "chrome_enrollment_token",
         "edge_enrollment_token",
     ];
     let rows: Vec<(String, serde_json::Value)> =
         sqlx::query_as("SELECT key, value FROM settings WHERE key = ANY($1)")
-            .bind(&KEYS[..])
+            .bind([&KEYS[..], &crate::rollout::Current::KEYS[..]].concat())
             .fetch_all(pool)
             .await?;
     // A missing key is the normal case, not the error case: an installation
@@ -199,9 +197,7 @@ pub async fn agent_settings(pool: &PgPool) -> Result<AgentSettings> {
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
             .to_string(),
-        agent_update_enabled: get("agent_update_enabled")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false),
+        rollout: crate::rollout::Current::from_settings(get),
         chrome_enrollment_token: get("chrome_enrollment_token")
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
@@ -565,6 +561,12 @@ pub struct AgentRow {
     /// switch. See migration 0013; `agent::report` clears it away as soon
     /// as the agent runs the staged program.
     pub update_requested: Option<DateTime<Utc>>,
+    /// When it was first told to fetch the program in `update_sent_sha`, by
+    /// an order or by the plan. Cleared as soon as it runs what is staged.
+    /// Migration 0032.
+    pub update_sent_at: Option<DateTime<Utc>>,
+    #[serde(skip)]
+    pub update_sent_sha: Option<String>,
     /// An open order to finish the learning phase. See migration 0016;
     /// `agent::report` clears it once the agent reports "active".
     pub learn_confirm_requested: Option<DateTime<Utc>>,
@@ -574,7 +576,7 @@ pub struct AgentRow {
 }
 
 pub const AGENT_COLS: &str =
-    "id, name, kind, version, cert_fingerprint, cert_not_after, enrolled_at, last_seen, last_addr, status, revoked_at, update_requested, learn_confirm_requested, non_persistent";
+    "id, name, kind, version, cert_fingerprint, cert_not_after, enrolled_at, last_seen, last_addr, status, revoked_at, update_requested, update_sent_at, update_sent_sha, learn_confirm_requested, non_persistent";
 
 /// The agent for a client certificate. The previous fingerprint counts as
 /// long as `prev_cert_until` lies in the future: otherwise an agent locks

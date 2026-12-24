@@ -7,7 +7,7 @@
 # The package lands in dist/ with its SHA-256 printed, for the first install
 # (your apt repository, Ansible, a share). Next to it lies
 # dist/deelpe-linux-<arch>: the bare program **taken out of that package**,
-# for the dashboard (Agents → Agent programs), from which agents replace
+# for the dashboard (Agents → Updates), from which agents replace
 # themselves. Out of the package and not out of target/: cargo-deb strips the
 # binary, so the one in target/ has a different fingerprint than the one on
 # the machines — and the dashboard would call every agent outdated forever.

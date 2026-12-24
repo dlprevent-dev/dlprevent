@@ -588,8 +588,8 @@ async fn report(
         rules.retain(|r| r.enabled);
         rules
     };
-    // An update goes to whoever can use one and had one ordered: either via
-    // the master switch (applies to all) or via the button on this one
+    // An update goes to whoever can use one and is due one: because the plan
+    // says so (`rollout.rs`), or because somebody ordered it for this one
     // agent. The button is the way for the first machine — one first, take
     // a look, then the rest.
     //
@@ -606,23 +606,38 @@ async fn report(
         .as_ref()
         .map(|s| s.arch.as_str())
         .unwrap_or_default();
-    let wanted = if settings.agent_update_enabled || agent.update_requested.is_some() {
-        crate::binaries::self_replacing_platform(&agent.kind, arch)
-            .and_then(|p| crate::binaries::sha256_of(&st, p))
+    let due = crate::binaries::self_replacing_platform(&agent.kind, arch)
+        .and_then(|p| crate::binaries::staged(&st, p))
+        .filter(|(sha, _)| deelpe_core::central::update_due(sha, running));
+    let update_order = due.as_ref().and_then(|(sha, staged)| {
+        let go = agent.update_requested.is_some()
+            || settings
+                .rollout
+                .sends((st.update_gate)(agent.id, sha), Utc::now(), *staged);
+        go.then(|| sha.clone())
+    });
+    // Fulfilled or moot: clear the flag. An order that gets stuck cannot be
+    // withdrawn — and at the next upload this one machine would help itself
+    // to that too, unasked. Told for the first time: remember when, so that
+    // the dashboard sees who was told and did nothing.
+    let mark = if due.is_none()
+        && (agent.update_requested.is_some() || agent.update_sent_at.is_some())
+    {
+        Some(sqlx::query("UPDATE agents SET update_requested = NULL, update_sent_at = NULL, update_sent_sha = NULL WHERE id = $1").bind(agent.id))
+    } else if update_order.is_some() && update_order != agent.update_sent_sha {
+        Some(
+            sqlx::query(
+                "UPDATE agents SET update_sent_at = now(), update_sent_sha = $2 WHERE id = $1",
+            )
+            .bind(agent.id)
+            .bind(&update_order),
+        )
     } else {
         None
     };
-    let update_order = wanted.filter(|sha| deelpe_core::central::update_due(sha, running));
-    // Fulfilled or moot: clear the flag. An order that gets stuck cannot be
-    // withdrawn — and at the next upload this one machine would help itself
-    // to that too, unasked.
-    if agent.update_requested.is_some() && update_order.is_none() {
-        if let Err(e) = sqlx::query("UPDATE agents SET update_requested = NULL WHERE id = $1")
-            .bind(agent.id)
-            .execute(&st.pool)
-            .await
-        {
-            warn!(agent = %agent.name, "could not clear the update order: {e:#}");
+    if let Some(q) = mark {
+        if let Err(e) = q.execute(&st.pool).await {
+            warn!(agent = %agent.name, "could not note the update order: {e:#}");
         }
     }
     // The same shape as the update order: stands until the agent reports
@@ -1038,7 +1053,7 @@ mod report_tests {
             None
         );
 
-        db::set_setting(&pool, "agent_update_enabled", serde_json::json!(true))
+        db::set_setting(&pool, "rollout", serde_json::json!({"mode": "now"}))
             .await
             .unwrap();
         // The settings hang in memory for `AGENT_SETTINGS_TTL`.
@@ -1134,7 +1149,7 @@ mod report_tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("deelpe-linux-amd64"), b"\x7fELF amd64").unwrap();
         let sha = crate::binaries::sha256_of(&st, "linux-amd64").unwrap();
-        db::set_setting(&pool, "agent_update_enabled", serde_json::json!(true))
+        db::set_setting(&pool, "rollout", serde_json::json!({"mode": "now"}))
             .await
             .unwrap();
 
@@ -1234,6 +1249,118 @@ mod report_tests {
         std::fs::remove_dir_all(&st.data_dir).ok();
     }
 
+    async fn sent(pool: &PgPool) -> (Option<chrono::DateTime<Utc>>, Option<String>) {
+        sqlx::query_as("SELECT update_sent_at, update_sent_sha FROM agents")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    /// The plan holds the order back, the button does not wait for it, and
+    /// who was told when is remembered until the agent runs the program —
+    /// that mark is all there is to see an update that did not happen.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_plan_holds_an_update_back_and_the_first_order_is_remembered(pool: PgPool) {
+        let fp = endpoint_with_a_rule(&pool).await;
+        let sha = upload(&state(pool.clone()), b"MZ ein neues Programm");
+        // A state of its own per plan: the settings are held for seconds.
+        let order = async |plan: serde_json::Value, gate: crate::rollout::UpdateGate| {
+            db::set_setting(&pool, "rollout", plan).await.unwrap();
+            let mut st = crate::state::AppState::new(
+                pool.clone(),
+                state(pool.clone()).pki.clone(),
+                false,
+                8444,
+                false,
+                state(pool.clone()).data_dir.clone(),
+            );
+            st.update_gate = gate;
+            let st = std::sync::Arc::new(st);
+            upload(&st, b"MZ ein neues Programm");
+            report_running(&st, &fp, "0123456789ab")
+                .await
+                .config
+                .update_to_sha256
+        };
+        use crate::rollout::Gate;
+        let tomorrow = Utc::now() + chrono::Duration::days(1);
+        let later = serde_json::json!({"mode": "at", "start_at": tomorrow});
+        let now = serde_json::json!({"mode": "now"});
+
+        assert_eq!(order(later.clone(), |_, _| Gate::Follow).await, None);
+        assert_eq!(order(now.clone(), |_, _| Gate::Hold(None)).await, None);
+        assert_eq!(sent(&pool).await, (None, None), "nobody was told anything");
+
+        // Goes first, whatever the date says.
+        assert_eq!(
+            order(later.clone(), |_, _| Gate::Now).await,
+            Some(sha.clone())
+        );
+        let (first, which) = sent(&pool).await;
+        assert!(first.is_some());
+        assert_eq!(which.as_deref(), Some(sha.as_str()));
+        assert_eq!(
+            order(now.clone(), |_, _| Gate::Follow).await,
+            Some(sha.clone())
+        );
+        assert_eq!(sent(&pool).await.0, first, "the first time counts");
+
+        // Paused: nothing by plan, but one device by hand still works.
+        crate::rollout::pause(&pool).await.unwrap();
+        assert_eq!(order(now.clone(), |_, _| Gate::Now).await, None);
+        sqlx::query("UPDATE agents SET update_requested = now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            order(now.clone(), |_, _| Gate::Hold(None)).await,
+            Some(sha.clone())
+        );
+
+        let st = state(pool.clone());
+        upload(&st, b"MZ ein neues Programm");
+        let fleet = crate::rollout::fleet(&st).await.unwrap();
+        assert!(fleet[0].outdated && fleet[0].sent_at == first);
+        report_running(&st, &fp, &sha[..12]).await;
+        assert_eq!(sent(&pool).await, (None, None), "it runs it now");
+        assert!(!crate::rollout::fleet(&st).await.unwrap()[0].outdated);
+        std::fs::remove_dir_all(&st.data_dir).ok();
+    }
+
+    /// Whoever had the old switch on keeps getting updates, whoever had it
+    /// off gets none unasked.
+    #[sqlx::test(migrations = false)]
+    async fn the_old_update_switch_becomes_a_plan(pool: PgPool) {
+        let all = sqlx::migrate!("./migrations");
+        let upto = |last: i64| sqlx::migrate::Migrator {
+            migrations: all
+                .iter()
+                .filter(|m| m.version <= last)
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            ..sqlx::migrate!("./migrations")
+        };
+        for (old, mode) in [(true, "now"), (false, "manual")] {
+            sqlx::query("DROP SCHEMA public CASCADE")
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("CREATE SCHEMA public")
+                .execute(&pool)
+                .await
+                .unwrap();
+            upto(31).run(&pool).await.unwrap();
+            db::set_setting(&pool, "agent_update_enabled", serde_json::json!(old))
+                .await
+                .unwrap();
+            upto(32).run(&pool).await.unwrap();
+            let cur = crate::rollout::Current::load(&pool).await.unwrap();
+            assert_eq!(serde_json::json!(cur.plan.mode), mode);
+            assert_eq!(cur.rolls_out_at_once(), old);
+        }
+    }
+
     /// Only Windows gets an order. The macOS service reports the
     /// fingerprint of its program file, but what is staged is the zip around
     /// the bundle: the one checksum can never be the start of the other.
@@ -1256,7 +1383,7 @@ mod report_tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("DLPrevent.zip"), b"PK ein Bundle").unwrap();
         std::fs::write(dir.join("deelpe-winagent.exe"), b"MZ ein Programm").unwrap();
-        db::set_setting(&pool, "agent_update_enabled", serde_json::json!(true))
+        db::set_setting(&pool, "rollout", serde_json::json!({"mode": "now"}))
             .await
             .unwrap();
 

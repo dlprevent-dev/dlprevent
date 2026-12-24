@@ -14,7 +14,7 @@ pub(super) struct ReleaseView {
     /// The version that was actually fetched last, and for which platforms.
     installed_tag: String,
     installed_platforms: Vec<String>,
-    /// Is the master switch on? Then fetching **is at the same time**
+    /// Is the rollout plan open right now? Then fetching **is at the same time**
     /// rolling out: whatever lands in the drop box, the agents pick up by
     /// themselves with their next report. That has to be in the dashboard
     /// before anybody presses the button — otherwise the box promises
@@ -34,7 +34,6 @@ pub(super) async fn release(State(st): State<Shared>, _u: Admin) -> R<ReleaseVie
             "release_auto_fetch",
             "release_installed_tag",
             "release_installed_platforms",
-            "agent_update_enabled",
         ],
     )
     .await?;
@@ -68,10 +67,9 @@ pub(super) async fn release(State(st): State<Shared>, _u: Admin) -> R<ReleaseVie
                     .collect()
             })
             .unwrap_or_default(),
-        rolls_out_at_once: m
-            .get("agent_update_enabled")
-            .and_then(serde_json::Value::as_bool)
-            .unwrap_or(false),
+        rolls_out_at_once: crate::rollout::Current::load(&st.pool)
+            .await?
+            .rolls_out_at_once(),
         status: st.release.lock().unwrap().clone(),
     }))
 }

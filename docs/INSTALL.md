@@ -1495,10 +1495,10 @@ program's arguments exist.
 
 **From the dashboard (agents from 0.1.4 on).** `scripts/build-agent-deb.sh`
 leaves `dist/deelpe-linux-amd64` (or `-arm64`) next to the `.deb`: the bare
-program, taken out of the package. Upload it under **Agents → Agent programs →
+program, taken out of the package. Upload it under **Agents → Updates →
 Linux amd64**, never the `.deb` — the server refuses anything that is not a
 Linux program for that architecture. Then either press **Update** on one
-agent, or switch on "Update agents from here" (Settings → Interfaces) for all
+agent, or set the rollout plan (Agents → Updates → *Edit plan*) for all
 of them. The agent downloads over its own connection, checks the SHA-256,
 swaps `/usr/bin/deelpe` (the previous one stays as `deelpe.old` until the new
 one has reported in) and stops; systemd starts the new one. The sensor
@@ -1772,7 +1772,7 @@ distributes.
   server — on the build machine itself, or with `DEELPE_SSH=user@host` on the
   server over there. The route for everyone who stays current with `git pull`
   — see [DEVELOPMENT.md](DEVELOPMENT.md).
-- **Upload** under *Agents → Agent programs*. Without a signing key nothing
+- **Upload** under *Agents → Updates*. Without a signing key nothing
   else is needed. Once a public signing key is set (*Settings → Interfaces*,
   or compiled in), pick the program **together with its `.sig`** — the server
   refuses an upload that key did not sign, so an administrator login alone
@@ -1791,8 +1791,9 @@ distributes.
   uses, since that is the host its download links name. For official builds
   use `dlprevent-dev/dlprevent`. The official Docker image includes the key.
 
-Under *Settings → Interfaces*, three switches control separate steps.
-All default to off.
+Under *Settings → Interfaces*, two switches control how programs get onto the
+server. Both default to off. When they go out to the devices is the rollout
+plan.
 
 1. **Watch for server and agent releases** checks at server startup and
    every six hours. *Agents → Check now* only refreshes the release details.
@@ -1802,11 +1803,15 @@ All default to off.
    missing platforms on the next check and records attempts in the audit log
    as `release_auto_fetch`. Manual *Fetch* can stage a release ahead of the
    server upgrade.
-3. **Update agents from here** rolls out staged programs to supported Windows
-   and Linux devices on their next report. With all three switches on, a
-   compatible release can reach the fleet without confirmation. Leave the
-   third off to test individual devices with *Agents → Update*. The Mac ZIP
+3. **The rollout plan** (*Agents → Updates → Edit plan*) says when staged
+   programs go out to supported Windows and Linux devices: by hand (the
+   default), in a maintenance window, once at a set time, or right away. With
+   both switches on and any plan but *By hand* or *Once at a time*, a
+   compatible release reaches the fleet without confirmation. The Mac ZIP
    is available for installation. Update existing Macs manually or via MDM.
+
+Up to 0.3.7 the third step was a switch, "Update agents from here". The first
+start of a newer server turns *on* into *Right away* and *off* into *By hand*.
 
 If the repository is **private** — a self-hosted Gitea usually is, and a
 GitHub repository may well be — a **release access token** belongs in
@@ -1892,7 +1897,7 @@ separation that makes the signature worth anything is gone. Without a key
 stored, the central server fetches nothing, and it says so.
 
 An enrolled agent can also fetch a new program by itself. Upload the EXE
-under **Agents → Agent programs** and check the checksum shown there. From
+under **Agents → Updates** and check the checksum shown there. From
 then on there are two ways to send it out:
 
 - **One agent — the `Update` button** in its row in the agent list. It

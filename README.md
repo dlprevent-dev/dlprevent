@@ -320,7 +320,8 @@ kernels and architectures.
 - **Windows and Linux agents can update from the dashboard.** The program is staged on
   the server, its signature checked against the release key; an agent fetches
   it on its next report, verifies the checksum and restarts into it. One
-  device first, or the whole fleet. Certificates renew without a new token.
+  device first, or the whole fleet by plan: in a maintenance window, once at
+  a set time, right away or by hand. Certificates renew without a new token.
 - **Several agents at once.** Select what the filter shows and finish the
   learning phase, order an update, revoke or delete for all of them — a
   thousand devices are not managed one row at a time.
@@ -387,6 +388,7 @@ control and integration.
 | **Connectors** | Alarms pushed to Splunk, Elastic, Microsoft Sentinel, syslog (Wazuh, QRadar, Graylog), a Jira issue, a ServiceNow or TOPdesk incident, or a signed webhook — queued with the alert, retried until delivered. |
 | **Compliance reports** | Per period: alarms with how fast and by whom they were closed, access to protected folders, administrative changes and the audit chain — evidence for ISO 27001 (A.8.12, A.8.15, A.5.24ff), nDSG/DSV and FINMA Circular 2023/1. Printable as PDF, as CSV, and monthly by e-mail. |
 | **Watchlist** | Someone has given notice: HR or management get a mail as soon as that person raises an alert or reads unusually much. Every entry needs a reason and ends by itself after 90 days at most. The mail names neither the person nor what happened. No additional data is collected, and there is no risk score. Whether you may watch someone is for your company to clarify first. |
+| **Pilot rollout** | A new agent program goes to the pilot devices first and is observed for as many hours as you set. If more devices fail than you allow, the rollout stops by itself. Everybody else follows by the plan. |
 
 **How it is licensed.** The enterprise server is a drop-in for the
 open-source image: same database, same ports, same agents. The license is a

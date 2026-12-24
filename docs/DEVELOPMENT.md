@@ -96,9 +96,8 @@ git pull && scripts/publish-agent.sh
 ```
 
 It builds the Windows agent and puts it into the store of the running central
-server. It then shows up in the dashboard under *Agents*, and the agents fetch
-it on their next report — if *Update agents from here* is on, otherwise it
-waits there for the button.
+server. It then shows up in the dashboard under *Agents → Updates*, and the
+agents fetch it when the rollout plan there says so.
 
 It expects a central server from this repository's `docker-compose.yml`
 (container `dlp-server-1`) on the machine you are building on. Other setups:

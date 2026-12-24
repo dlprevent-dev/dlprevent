@@ -116,6 +116,8 @@ pub struct AppState {
     /// The longest alert retention an administrator may set, in days. Asked
     /// on every save: a license can come and go while the server runs.
     pub alert_retain_max_days: fn() -> i64,
+    /// Asked per device before the rollout plan, see `Extension::update_gate`.
+    pub update_gate: crate::rollout::UpdateGate,
 }
 
 /// Ten years of alerts. A build that keeps a company's record for longer
@@ -149,6 +151,7 @@ impl AppState {
             release_fetch: tokio::sync::Mutex::new(()),
             binary_install: tokio::sync::Mutex::new(()),
             alert_retain_max_days: || ALERT_RETAIN_MAX_DAYS,
+            update_gate: |_, _| crate::rollout::Gate::Follow,
         }
     }
 

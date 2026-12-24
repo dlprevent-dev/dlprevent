@@ -49,6 +49,8 @@ export interface Agent {
   last_seen: string | null; last_addr: string | null; status: AgentStatus | null; revoked_at: string | null; online: boolean;
   /** When somebody requested an update for this agent. `null` means none is pending. */
   update_requested: string | null;
+  /** When it was first told to fetch the staged program, by an order or by the plan. */
+  update_sent_at?: string | null;
   /** When somebody asked this agent to finish its learning phase. `null` means none is pending. */
   learn_confirm_requested: string | null;
   /** Reset to its image every night; enrolls again on every boot as the same agent. */
@@ -67,7 +69,7 @@ export interface UserRow { id: string; name: string; role: Role; disabled: boole
  *  sends them along. Empty means "unchanged", a single dash means "delete".
  *  Whether one is set is told by `abuseipdb_key_set` and
  *  `smtp_pass_set`. */
-export interface Settings { allow_processes: string; learn_days: number; report_interval_secs: number; alert_retain_days: number; alert_retain_max_days: number; count_retain_days: number; learn_push_enabled: boolean; agent_update_enabled: boolean; release_repo: string; release_check_enabled: boolean; release_auto_fetch: boolean; release_pubkey: string; release_token?: string; release_token_set: boolean; release_pubkey_built_in: boolean; syslog_enabled: boolean; api_keys_enabled: boolean; require_2fa_admin: boolean; require_2fa_viewer: boolean; abuseipdb_enabled: boolean; abuseipdb_key?: string; abuseipdb_key_set: boolean; abuseipdb_daily_limit: number;
+export interface Settings { allow_processes: string; learn_days: number; report_interval_secs: number; alert_retain_days: number; alert_retain_max_days: number; count_retain_days: number; learn_push_enabled: boolean; release_repo: string; release_check_enabled: boolean; release_auto_fetch: boolean; release_pubkey: string; release_token?: string; release_token_set: boolean; release_pubkey_built_in: boolean; syslog_enabled: boolean; api_keys_enabled: boolean; require_2fa_admin: boolean; require_2fa_viewer: boolean; abuseipdb_enabled: boolean; abuseipdb_key?: string; abuseipdb_key_set: boolean; abuseipdb_daily_limit: number;
   smtp_enabled: boolean; smtp_host: string; smtp_port: number; smtp_security: 'starttls' | 'tls' | 'none';
   smtp_user: string; smtp_pass?: string; smtp_pass_set: boolean; smtp_from: string; smtp_to: string;
   notify_base_url: string; notify_alerts: boolean; notify_agent_down: boolean; notify_abuse_ip: boolean;
@@ -161,7 +163,7 @@ export interface Counts { hours: number; per_hour: { hour: string; files: number
 export interface ReleaseView {
   check_enabled: boolean; auto_fetch: boolean; repo: string; key_set: boolean; key_built_in: boolean; installed_tag: string;
   installed_platforms: string[];
-  /** Is the master switch on? Then fetching is rolling out at the same time. */
+  /** Does the plan let a new program out right now? Then fetching is rolling out at the same time. */
   rolls_out_at_once: boolean;
   checked_at: string | null; tag: string | null; published_at: string | null; url: string | null;
   platforms: string[]; error: string | null;
@@ -174,4 +176,25 @@ export interface Binary {
   size: number;
   sha256: string;
   uploaded_at: string | null;
+  /** As its signature states it; none for a file uploaded without one. */
+  version?: string | null;
+}
+/** When the staged program goes out (`rollout.rs`). All of it is decided on
+ *  the server: an agent updates when the answer to its report carries an
+ *  order, and not before. */
+export interface Rollout {
+  /** `manual`: only by hand. `now`: as soon as it is staged. `at`: once, from
+   *  `start_at` on. `window`: only inside the maintenance window. */
+  mode: 'manual' | 'now' | 'at' | 'window';
+  start_at: string | null;
+  /** The same as the form takes it, in `timezone`. */
+  start_local: string | null;
+  /** ISO weekdays, 1 is Monday. A window past midnight belongs to the day it starts on. */
+  days: number[]; from: string; to: string;
+  timezone: string;
+  /** `held`: another build keeps the devices back for now (see `extension.ts`). */
+  stage: 'idle' | 'waiting' | 'running' | 'held' | 'paused' | 'done';
+  next_start: string | null;
+  /** Devices an update can reach, and how many of them run what is staged. */
+  total: number; done: number;
 }
