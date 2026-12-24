@@ -479,7 +479,7 @@ What it does and does not do:
 
 So that the enrollment command fetches the app from the central server
 instead of somebody carrying it over by hand, upload `build/DLPrevent.zip`
-as an administrator: **Agents → the macOS row → Upload/Replace**. As long as
+as an administrator: **Agents → Updates → the macOS row → Replace**. As long as
 nothing is stored for macOS the row is hidden; then the dialog under
 **Agents → Enroll agent → macOS** offers "Upload it now". The server checks
 the `PK` header and keeps the file as `DLPrevent.zip`; the local file name
@@ -1497,7 +1497,7 @@ program's arguments exist.
 leaves `dist/deelpe-linux-amd64` (or `-arm64`) next to the `.deb`: the bare
 program, taken out of the package. Upload it under **Agents → Updates →
 Linux amd64**, never the `.deb` — the server refuses anything that is not a
-Linux program for that architecture. Then either press **Update** on one
+Linux program for that architecture. Then either press **Update now** on one
 agent, or set the rollout plan (Agents → Updates → *Edit plan*) for all
 of them. The agent downloads over its own connection, checks the SHA-256,
 swaps `/usr/bin/deelpe` (the previous one stays as `deelpe.old` until the new
@@ -1715,7 +1715,7 @@ so it is idempotent and can run at every boot.
 > manual copy) — from then on the central server rolls out.
 >
 > How to spot it: the agent reports (the "Last report" column is fresh) but
-> stays "outdated", and there is **no** line about the program in its log. An
+> stays on "update sent", and there is **no** line about the program in its log. An
 > agent that tries and fails writes there.
 
 ### Another file server, with a dedicated service account
@@ -1796,7 +1796,7 @@ server. Both default to off. When they go out to the devices is the rollout
 plan.
 
 1. **Watch for server and agent releases** checks at server startup and
-   every six hours. *Agents → Check now* only refreshes the release details.
+   every six hours. *Agents → Updates → Check now* only refreshes the release details.
 2. **Fetch signed agents automatically** downloads available programs during
    scheduled checks. It waits if the release is newer than the running server.
    Each signed version must match the numeric release tag. The server retries
@@ -1843,8 +1843,8 @@ scripts/release-agent.sh                    # GitHub, signed in with `gh auth lo
 GITEA_TOKEN=… scripts/release-agent.sh      # a Gitea of your own
 ```
 
-Then in the dashboard *Agents → Check now → Fetch* — and it rolls out as
-configured. Once, beforehand:
+Then in the dashboard *Agents → Updates → Check now → Fetch* — and it rolls
+out by the plan there. Once, beforehand:
 
 ```bash
 deelpe-sign keygen ~/.deelpe/release.key    # public key into the dashboard
@@ -1900,22 +1900,23 @@ An enrolled agent can also fetch a new program by itself. Upload the EXE
 under **Agents → Updates** and check the checksum shown there. From
 then on there are two ways to send it out:
 
-- **One agent — the `Update` button** in its row in the agent list. It
+- **One agent — the `Update now` button** in its row in the agent list. It
   appears on agents that run something other than the uploaded program. Use
   this first: update one device, watch it come back, then do the rest. The
   order goes out with that agent's next report and clears itself once the
   agent runs the uploaded program.
-- **All of them — the switch** under **Settings → Interfaces → "Update
-  agents from here"**.
+- **All of them — the rollout plan** under **Agents → Updates → Edit plan**:
+  in a maintenance window, once at a set time, or right away. *Start now*
+  does not wait for the plan.
 
 Either way the agent fetches the program over the same mTLS connection as
 its report, verifies the checksum against the one the central announced,
 replaces itself and restarts into the new program. Agents show up as
-**outdated** in the agent list regardless — the button and the switch only
+**update pending** in the agent list regardless — the button and the plan only
 decide whether anything is sent, so the list is worth watching even if you
 keep rolling out via GPO or Intune.
 
-Three things to know before switching it on:
+Three things to know before the first rollout:
 
 - The restart runs through the service manager's **recovery action**. It is
   set up by `service install` and brought up to date at every

@@ -245,7 +245,12 @@ lines. The trailing `//0` is a fourth action, "none": without it Windows
 repeats the last one forever, and a program that does not come up would
 relaunch every two minutes.
 
-## The agent is "outdated" and does not fetch the new program
+## The agent stays on "update pending" or "update sent"
+
+*Update pending* alone is no fault: the device waits for the rollout plan
+(**Agents → Updates**), or the plan is paused. *Update sent* means it was
+told. If that stays for more than a few minutes, the agent does not carry it
+out.
 
 The **`self-update`** sensor on the agent says why; it is in the agent list
 when you expand the row. Three cases:

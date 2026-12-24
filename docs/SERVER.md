@@ -578,7 +578,7 @@ immediately but waits until the agent next reports.
 with its checksum and a *Replace* button. The first twelve characters of that checksum are the same value the
 agent list shows in the Version column, so you can see at a glance who is
 already on it. The list marks every Windows and Linux agent that runs a
-different one as **outdated**. A Mac is never marked and never updated from
+different one as **update pending**. A Mac is never marked and never updated from
 here: it cannot replace itself.
 
 A program on the server is not yet a program on the devices. When it goes
