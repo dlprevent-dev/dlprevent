@@ -19,11 +19,6 @@ pub(super) struct Settings {
     /// whoever does not need it leaves it shut.
     #[serde(default)]
     learn_push_enabled: bool,
-    /// May the central server roll out a new agent program? Off means: the
-    /// dashboard only says who is out of date — nothing gets fetched. Off
-    /// out of the box; whoever flips it swaps the program on every machine.
-    #[serde(default)]
-    agent_update_enabled: bool,
     /// Where new agent versions come from — `besitzer/name` (GitHub) or the
     /// full API URL of your own Gitea. Empty means: not at all.
     #[serde(default)]
@@ -226,7 +221,6 @@ const KEYS: &[&str] = &[
     "alert_retain_days",
     "count_retain_days",
     "learn_push_enabled",
-    "agent_update_enabled",
     "release_repo",
     "release_check_enabled",
     "release_auto_fetch",
@@ -291,7 +285,6 @@ pub(super) async fn settings(State(st): State<Shared>, _u: Admin) -> R<Settings>
         alert_retain_max_days: alert_retain_max_days(&st, i64_of("alert_retain_days", 730)),
         count_retain_days: i64_of("count_retain_days", 30),
         learn_push_enabled: bool_of("learn_push_enabled", false),
-        agent_update_enabled: bool_of("agent_update_enabled", false),
         release_repo: str_of("release_repo"),
         release_check_enabled: bool_of("release_check_enabled", false),
         release_auto_fetch: bool_of("release_auto_fetch", false),
@@ -512,7 +505,6 @@ pub(super) async fn update_settings(
         ("alert_retain_days", json!(b.alert_retain_days)),
         ("count_retain_days", json!(b.count_retain_days)),
         ("learn_push_enabled", json!(b.learn_push_enabled)),
-        ("agent_update_enabled", json!(b.agent_update_enabled)),
         ("release_repo", json!(b.release_repo.trim())),
         ("release_check_enabled", json!(b.release_check_enabled)),
         ("release_auto_fetch", json!(b.release_auto_fetch)),

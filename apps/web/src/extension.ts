@@ -1,4 +1,5 @@
 import type { Component } from 'svelte';
+import type { Agent } from './lib/types';
 
 /** A page that another build of the dashboard adds. The open-source build
  *  adds none; `vite.config.ts` swaps this file for the one named in
@@ -10,3 +11,8 @@ export const pages: ExtraPage[] = [];
 /** A notice above every page, for administrators (e.g. a license running
  *  out). None here. */
 export const banner: Component | null = null;
+
+/** Steps in front of the rollout under Agents, Updates (`RolloutStep`), for a
+ *  build that lets some devices go first. None here. `onchange` reloads the
+ *  rollout. */
+export const rolloutSteps: Component<{ agents: Agent[]; onchange: () => void }> | null = null;

@@ -237,9 +237,6 @@
             <label class="check"><input type="checkbox" bind:checked={s.learn_push_enabled} disabled={!admin} />
               <span class="t"><b>Let the central server silence a pair on an agent</b>
               <span>Turns on "Remember" in the alert list: the agent learns that this process and destination belong together and stops reporting them. Leave it off if nobody needs it. Without it an unknown pair reports again on every flow.</span></span></label>
-            <label class="check"><input type="checkbox" bind:checked={s.agent_update_enabled} disabled={!admin} />
-              <span class="t"><b>Update agents from here</b>
-              <span>Windows and Linux agents install the staged program on their next report if it differs from theirs. Leave this off to update individual devices under Agents. Macs still need a manual update or MDM.</span></span></label>
             <label class="check"><input type="checkbox" bind:checked={s.release_check_enabled} disabled={!admin} />
               <span class="t"><b>Watch for server and agent releases</b>
               <span>Checks the repository below every six hours. Overview shows server updates. Agents lists the available programs.</span></span></label>
@@ -248,8 +245,8 @@
               <span>On scheduled checks, download and verify agent programs once the server is at least as new as the release. “Check now” only checks for updates.</span>
               {#if !s.release_check_enabled}
                 <span>Enable release checks to use automatic downloads.</span>
-              {:else if s.release_auto_fetch && s.agent_update_enabled}
-                <span class="error">Both switches are on. New signed releases will reach all supported Windows and Linux agents without further confirmation.</span>
+              {:else}
+                <span>When they reach the devices is planned under Agents, Updates.</span>
               {/if}</span></label>
             <label class="check"><input type="checkbox" bind:checked={s.syslog_enabled} disabled={!admin} />
               <span class="t"><b>Syslog receiver (UDP and TCP)</b>

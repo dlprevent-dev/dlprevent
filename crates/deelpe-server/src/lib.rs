@@ -18,6 +18,7 @@ pub mod mail;
 mod pki;
 mod release;
 mod retention;
+pub mod rollout;
 mod sql;
 pub mod state;
 mod syslog;
@@ -69,6 +70,9 @@ pub struct Extension {
     /// The longest alert retention, in days, in place of
     /// [`state::ALERT_RETAIN_MAX_DAYS`].
     pub alert_retain_max_days: Option<fn() -> i64>,
+    /// Which devices get a new agent program first and which wait, before the
+    /// rollout plan is asked.
+    pub update_gate: Option<rollout::UpdateGate>,
 }
 
 #[derive(Parser, Debug)]
@@ -165,6 +169,9 @@ pub async fn run(ext: Extension) -> Result<()> {
     );
     if let Some(max) = ext.alert_retain_max_days {
         state.alert_retain_max_days = max;
+    }
+    if let Some(gate) = ext.update_gate {
+        state.update_gate = gate;
     }
     let state = Arc::new(state);
 

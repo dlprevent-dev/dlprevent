@@ -574,28 +574,43 @@ immediately but waits until the agent next reports.
 
 ## Updating agents from the dashboard
 
-Upload the agent program in the **Agent programs** panel at the top of the
-Agents page — one row per platform, each with its checksum and a *Replace*
-button. The first twelve characters of that checksum are the same value the
+**Agents → Updates** holds the agent programs — one row per platform, each
+with its checksum and a *Replace* button. The first twelve characters of that checksum are the same value the
 agent list shows in the Version column, so you can see at a glance who is
-already on it. The list shows
-its checksum and marks every Windows and Linux agent that runs a different
-one as **outdated**. That marking is always there. A Mac is never marked and
-never updated from here: it cannot replace itself. Sending the program out takes
-one of two deliberate acts:
+already on it. The list marks every Windows and Linux agent that runs a
+different one as **outdated**. A Mac is never marked and never updated from
+here: it cannot replace itself.
 
-- the **`Update` button** in an outdated agent's row — that one agent, on
-  its next report — or above the list, for the agents you ticked;
-- **Settings → Interfaces → "Update agents from here"**, off by default —
-  all Windows and Linux agents, as they report in.
+A program on the server is not yet a program on the devices. When it goes
+out is the **rollout plan** (*Agents → Updates → Edit plan*):
+
+| Plan | What happens |
+|---|---|
+| **By hand** (default) | Nothing until you press *Start now*. |
+| **Maintenance window** | Only on the days and between the times you set. A window past midnight counts for the day it starts on. Devices left over follow in the next window. |
+| **Once at a time** | From the date you set, for the programs on the server by then. A version fetched later waits for a new date. |
+| **Right away** | Every new version, as the devices report in. |
+
+Times are in the server's time zone from the settings, not the device's.
+**Pause** stops the plan, *Start now* skips the wait for the current
+programs. **Update now** on one device, or above the list for the ones you
+ticked, works at any time, whatever the plan says. A plan the server cannot
+read sends nothing.
+
+The server decides on every report, so nothing is downloaded to a device
+ahead of time. A device that is off during the window updates in the next
+one. Fifteen minutes after the order a device still on the old program shows
+as *update not picked up*.
+
+The enterprise edition can put a pilot group and an observation time in
+front of the plan and stops by itself when devices fail.
 
 Either way the agent fetches the program over the same mTLS connection as
 its report, verifies it against the checksum the central announced,
 replaces itself and restarts into it.
 
-Do one device with the button first and watch it come back. The switch
-replaces the program on **every** Windows and Linux agent, so check the checksum
-before you flip it. Rollout details, the recovery action a
+Do one device with the button first and watch it come back: the plan
+replaces the program on **every** Windows and Linux agent. Rollout details, the recovery action a
 pre-existing installation needs, and what to do if a new program does not
 come up: [INSTALL.md](INSTALL.md).
 

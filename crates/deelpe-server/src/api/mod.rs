@@ -37,6 +37,7 @@ mod notify;
 pub(crate) mod quarantine;
 mod release;
 mod reputation;
+mod rollout;
 mod rules;
 mod session;
 mod settings;
@@ -132,6 +133,13 @@ pub fn router(state: Shared, extra: Router<Shared>) -> Router {
             post(agents::finish_learning_all),
         )
         .route("/api/agents/bulk", post(agents::bulk))
+        .route(
+            "/api/rollout",
+            get(rollout::rollout).put(rollout::put_rollout),
+        )
+        .route("/api/rollout/pause", post(rollout::pause_rollout))
+        .route("/api/rollout/resume", post(rollout::resume_rollout))
+        .route("/api/rollout/start", post(rollout::start_rollout))
         .route("/api/release", get(release::release))
         .route("/api/release/check", post(release::check))
         .route("/api/release/fetch", post(release::fetch))
@@ -383,8 +391,10 @@ mod tests {
             // exactly here and stands in no column list.
             "ApiKeyCreated",
             "TokenCreated",
-            // Has a test of its own: `every_setting_that_goes_in_comes_back_out`.
+            // Have tests of their own: `every_setting_that_goes_in_comes_back_out`,
+            // `the_rollout_plan_goes_in_and_moves_the_fleet`.
             "Settings",
+            "Rollout",
         ];
         let declared: Vec<&str> = ts
             .match_indices("export interface ")
@@ -2967,6 +2977,85 @@ mod tests {
             .status(),
             StatusCode::BAD_REQUEST
         );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn the_rollout_plan_goes_in_and_moves_the_fleet(pool: sqlx::PgPool) {
+        let admin = test_session(&pool, "admin").await;
+        let viewer = test_session(&pool, "viewer").await;
+        let data_dir = std::env::temp_dir().join(format!("deelpe-rollout-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(data_dir.join("agents")).unwrap();
+        std::fs::write(data_dir.join("agents/deelpe-winagent.exe"), "neu").unwrap();
+        let sha = auth::sha256_hex("neu");
+        for (name, build) in [
+            ("pc-alt", "0123456789ab"),
+            (
+                "pc-neu",
+                &sha[..deelpe_core::central::BUILD_FINGERPRINT_HEX],
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO agents (id, name, kind, version, cert_fingerprint, cert_not_after, status) \
+                 VALUES (gen_random_uuid(), $1, 'windows_client', '0.3.7', $1, now() + interval '1 day', jsonb_build_object('build', $2::text))",
+            )
+            .bind(name)
+            .bind(build)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let app = router(test_app_in(pool.clone(), data_dir.clone()), Router::new());
+        let cookie = header::COOKIE;
+        let call = async |method: &str, path: &str, who: &str, body: serde_json::Value| {
+            send(&app, method, path, (cookie.as_str(), who), body).await
+        };
+        let view = async || response_json(get(&app, "/api/rollout", &admin).await).await;
+
+        let v = view().await;
+        assert_eq!(
+            (&v["mode"], &v["stage"]),
+            (&json!("manual"), &json!("idle"))
+        );
+        assert_eq!((&v["total"], &v["done"]), (&json!(2), &json!(1)));
+        let ts = include_str!("../../../../apps/web/src/lib/types.ts");
+        for f in ts_fields(ts, "Rollout") {
+            assert!(v.get(&f).is_some(), "Rollout.{f} is not delivered: {v}");
+        }
+
+        let mut plan = json!({ "mode": "at", "start_local": "2099-12-28T22:00", "days": [1], "from": "22:00", "to": "05:00" });
+        assert_eq!(
+            call("PUT", "/api/rollout", &viewer, plan.clone())
+                .await
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+        let v = response_json(call("PUT", "/api/rollout", &admin, plan.clone()).await).await;
+        assert_eq!(v["stage"], "waiting", "{v}");
+        assert_eq!(v["start_local"], "2099-12-28T22:00", "comes back as typed");
+        assert!(v["next_start"].is_string());
+        plan["start_local"] = json!("2020-01-01T00:00");
+        assert_eq!(
+            call("PUT", "/api/rollout", &admin, plan).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+
+        // By hand, for whoever is behind; then a pause takes it back.
+        let ordered = async || -> Vec<String> {
+            sqlx::query_scalar("SELECT name FROM agents WHERE update_requested IS NOT NULL")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        };
+        let r = response_json(call("POST", "/api/rollout/start", &admin, json!(null)).await).await;
+        assert_eq!(r["agents"], 1);
+        assert_eq!(ordered().await, ["pc-alt"]);
+        assert_eq!(view().await["stage"], "running");
+        call("POST", "/api/rollout/pause", &admin, json!(null)).await;
+        assert!(ordered().await.is_empty());
+        assert_eq!(view().await["stage"], "paused");
+        call("POST", "/api/rollout/resume", &admin, json!(null)).await;
+        assert_eq!(view().await["stage"], "waiting");
+        std::fs::remove_dir_all(data_dir).ok();
     }
 
     /// „Update the selected ones" must reach exactly those that have

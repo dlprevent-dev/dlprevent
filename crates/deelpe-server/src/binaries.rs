@@ -66,6 +66,8 @@ pub struct Binary {
     size: u64,
     sha256: String,
     uploaded_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// As its signature states it; none for a program without one.
+    version: Option<String>,
 }
 
 /// Which program belongs to an agent. The role is in the database
@@ -125,6 +127,16 @@ pub fn self_replacing_platform(kind: &str, arch: &str) -> Option<&'static str> {
 /// lead to a recomputation, and more than that is not needed.
 pub fn sha256_of(st: &Shared, platform: &str) -> Option<String> {
     cached(st, platform).map(|(sha, _)| sha)
+}
+
+/// Checksum of the program lying ready and since when it lies there.
+pub fn staged(st: &Shared, platform: &str) -> Option<(String, chrono::DateTime<chrono::Utc>)> {
+    let sha = sha256_of(st, platform)?;
+    let at = std::fs::metadata(path_for(st, platform)?)
+        .ok()?
+        .modified()
+        .ok()?;
+    Some((sha, at.into()))
 }
 
 /// The program lying ready itself, for the agent that fetches it.
@@ -231,6 +243,10 @@ pub fn router() -> Router<Shared> {
 /// What lies ready? Every signed-in user may see this — the enrollment
 /// command without the matching program is of no use to anybody.
 async fn list(_u: User, State(st): State<Shared>) -> Result<Json<Vec<Binary>>, ApiError> {
+    let held = crate::db::settings_map(&st.pool, &[VERSIONS])
+        .await?
+        .remove(VERSIONS)
+        .unwrap_or_default();
     let mut out = Vec::new();
     for (platform, file_name) in KNOWN {
         let p = st.data_dir.join("agents").join(file_name);
@@ -254,6 +270,12 @@ async fn list(_u: User, State(st): State<Shared>) -> Result<Json<Vec<Binary>>, A
             size,
             sha256,
             uploaded_at,
+            // The record outlives the program; without a statement next to
+            // it, what lies here now is something else.
+            version: held[platform]
+                .as_str()
+                .filter(|_| present && release_statement(&st, platform).is_some())
+                .map(str::to_owned),
         });
     }
     Ok(Json(out))
@@ -295,6 +317,7 @@ async fn upload(
     let key = crate::release::pubkey(&st)
         .await
         .map_err(|e| bad(format!("{e:#}")))?;
+    let mut version = None;
     if let Some(key) = &key {
         let sig = q
             .sig
@@ -304,11 +327,12 @@ async fn upload(
                 bad("a signing key is configured: upload the program together with its .sig file")
             })?;
         let name = file_name(&platform).unwrap_or_default();
-        let version = crate::release::verify_release(&body, sig, key, name)
+        let stated = crate::release::verify_release(&body, sig, key, name)
             .map_err(|e| bad(format!("signature: {e:#}")))?;
-        install_signed(&st, &platform, &body, &version, sig)
+        install_signed(&st, &platform, &body, &stated, sig)
             .await
             .map_err(|e| bad(format!("{e:#}")))?;
+        version = Some(stated);
     } else {
         install(&st, &platform, &body).map_err(|e| bad(format!("{e:#}")))?;
         // No key here to check it with — but the agents may carry one. The
@@ -334,6 +358,7 @@ async fn upload(
         size: body.len() as u64,
         sha256,
         uploaded_at: Some(chrono::Utc::now()),
+        version,
     }))
 }
 

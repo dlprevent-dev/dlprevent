@@ -5,8 +5,8 @@
 #   DEELPE_SSH=root@dashboard.example scripts/publish-agent.sh   # server somewhere else
 #
 # Afterwards the new build sits in the dashboard under Agents, and the agents
-# fetch it on their next report — provided "Update agents from here" is
-# switched on. Otherwise it waits there for the button.
+# fetch it when the rollout plan says so (Agents → Updates). With the plan
+# "By hand" it waits there for the button.
 #
 # **No network, no token, no password.** The file goes straight into the
 # central server's staging slot. That is not a hole: whoever can run this
@@ -136,5 +136,5 @@ echo
 echo "deelpe-winagent $VERSION is ready."
 echo "  ${SHA:0:12}   <- these twelve characters show in the dashboard and in the Version column"
 echo
-echo "Agents fetch it on their next report if 'Update agents from here' is on;"
-echo "otherwise use the 'Update' button in the device's row."
+echo "Agents fetch it when the rollout plan says so (Agents, Updates);"
+echo "with the plan 'By hand' press 'Start now' there, or 'Update now' on one device."

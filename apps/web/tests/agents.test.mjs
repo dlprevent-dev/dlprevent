@@ -94,6 +94,10 @@ test('the agent list marks who runs a different program than the one uploaded', 
     assert.equal(updateStuck({ update_requested: req, last_seen: at('2026-09-10T13:20:00Z') }), false);
     assert.equal(updateStuck({ update_requested: req, last_seen: null }), false);
     assert.equal(updateStuck({ update_requested: null, last_seen: at('2026-09-10T13:48:00Z') }), false);
+    // The plan sends without an order on the row, and an order that waited
+    // for days counts from the moment the agent was told.
+    assert.equal(updateStuck({ update_requested: null, update_sent_at: req, last_seen: at('2026-09-10T13:48:00Z') }), true);
+    assert.equal(updateStuck({ update_requested: '2026-09-08T10:00:00Z', update_sent_at: req, last_seen: at('2026-09-10T13:39:20Z') }), false);
   } finally {
     await server.close();
   }
@@ -130,6 +134,27 @@ test('a selection says per action how many agents it really reaches', async () =
     // A selection of nothing offers nothing — no button may stand there with
     // a count of zero and still do something.
     assert.deepEqual(bulkEligible([], [bin()]), { finish_learning: 0, update: 0, revoke: 0, delete: 0 });
+  } finally {
+    await server.close();
+  }
+});
+
+test('the agent list says who needs a human and whether that stops an update', async () => {
+  const server = await createServer({ server: { middlewareMode: true }, logLevel: 'error' });
+  try {
+    const { attention } = await server.ssrLoadModule('/src/lib/api.ts');
+    const now = Date.now();
+    const iso = (d) => new Date(now + d * 86400000).toISOString();
+    const a = (over = {}) => ({ online: true, revoked_at: null, cert_not_after: iso(200), last_seen: iso(0), update_requested: null, update_sent_at: null, status: { sensors: [] }, ...over });
+    const says = (over) => attention(a(over), now).map((x) => [x.short, !!x.update]);
+
+    assert.deepEqual(says({}), []);
+    assert.deepEqual(says({ online: false }), [['offline', true]]);
+    assert.deepEqual(says({ online: false, revoked_at: iso(-1) }), [], 'revoked is over and done with');
+    assert.deepEqual(says({ cert_not_after: iso(-1) }), [['certificate expired', true]]);
+    assert.deepEqual(says({ status: { sensors: [{ name: 'self-update', ok: false }, { name: 'etw', ok: false }] } }), [['cannot update itself', true], ['etw not working', false]]);
+    assert.deepEqual(says({ update_sent_at: iso(-1) }), [['update not picked up', true]]);
+    assert.deepEqual(says({ status: { sensors: [], learn_phase: 'review', learn_until: iso(-10) } }), [['in review for 10 d', false]]);
   } finally {
     await server.close();
   }

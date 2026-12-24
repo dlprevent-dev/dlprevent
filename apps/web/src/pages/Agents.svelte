@@ -2,7 +2,7 @@
   import { go, handoff, showAlertsFor } from '../lib/router.svelte';
   import { onMount } from 'svelte';
   import { resource } from '../lib/resource.svelte';
-  import { agentOutdated, api, ago, bulkEligible, canFinishLearning, canUpdate, certState, daysInReview, fmtBytes, fmtTime, fmtUtc, platformFor, selfReplacingPlatform, updateStuck } from '../lib/api';
+  import { agentOutdated, api, ago, attention, bulkEligible, canFinishLearning, canUpdate, certState, daysInReview, fmtBytes, fmtTime, fmtUtc, platformFor, selfReplacingPlatform, updateStuck } from '../lib/api';
   import { notify, isAdmin } from '../lib/session.svelte';
   import { createSort, sortRows, matches } from '../lib/sort.svelte';
   import type { Agent, Binary, LogRow, ReleaseView, Token, TokenCreated } from '../lib/types';
@@ -11,6 +11,7 @@
   import PageHead from '../lib/PageHead.svelte';
   import SearchBox from '../lib/SearchBox.svelte';
   import SortHeader from '../lib/SortHeader.svelte';
+  import Rollout from '../lib/Rollout.svelte';
   import { ask } from '../lib/confirm.svelte';
 
   let uploading = $state<string | null>(null);
@@ -118,7 +119,7 @@
     return binaries.find((b) => b.platform === platformFor(p));
   }
 
-  /// With the master switch on, uploading is rolling out at the same time:
+  /// With the rollout plan open, uploading is rolling out at the same time:
   /// whatever lands here is picked up by the agents on their next report. On
   /// 2026-09-10 we walked into exactly that in the lab — an old file was
   /// still staged, and the file server replaced itself with a build without
@@ -135,7 +136,7 @@
         title: 'Upload and roll out',
         body: `"${file.name}" replaces ${cur?.present ? cur.file_name : 'nothing'} on the server — and goes straight to the agents.`,
         detail:
-          '"Update agents from here" is on, so every agent running something else picks this up on its next report, within about half a minute.' +
+          'The rollout plan lets updates out right now, so agents running something else pick this up on their next report, within about half a minute.' +
           (running.length ? ` Right now they run: ${running.join(', ')}. Make sure this file is newer than that — an agent replaced by an older one cannot update itself again.` : ''),
         confirmLabel: 'Upload and roll out',
         danger: true,
@@ -200,10 +201,35 @@
     return a.last_addr ? `via ${a.last_addr}` : '–';
   }
 
+  // ---------- Tabs and tiles ----------
+  // Three questions, three tabs: how are the devices, what goes out when, and
+  // how does a new one get in. The tab sits in the address so that it can be
+  // linked and survives a reload.
+  type Tab = 'devices' | 'updates' | 'enrollment';
+  const fromUrl = new URLSearchParams(location.search).get('tab');
+  let tab = $state<Tab>(fromUrl === 'updates' || fromUrl === 'enrollment' ? fromUrl : 'devices');
+  function pickTab(t: Tab) { tab = t; history.replaceState({}, '', t === 'devices' ? '/agents' : `/agents?tab=${t}`); }
+
+  type Tile = 'offline' | 'outdated' | 'attention' | 'learning';
+  let tile = $state<Tile | null>(null);
+  const TILES: Record<Tile, (a: Agent) => boolean> = {
+    offline: (a) => !a.revoked_at && !a.online,
+    outdated: (a) => !a.revoked_at && agentOutdated(a, binaries),
+    attention: (a) => attention(a).length > 0,
+    learning: (a) => canFinishLearning(a),
+  };
+  const live = $derived(agents.filter((a) => !a.revoked_at));
+  const count = $derived({
+    offline: agents.filter(TILES.offline).length, outdated: agents.filter(TILES.outdated).length,
+    attention: agents.filter(TILES.attention).length, learning: agents.filter(TILES.learning).length,
+  });
+  function pickTile(t: Tile) { tile = tile === t ? null : t; pickTab('devices'); }
+  function showDevice(a: Agent) { tile = null; q = a.name; pickTab('devices'); if (expanded !== a.id) toggle(a); }
+
   const view = $derived(sortRows(
-    agents.filter((a) => matches(`${a.name} ${a.id} ${kinds[a.kind] ?? a.kind} ${a.version} ${a.status?.build ?? ''} ${agentAddr(a)} ${agentState(a)} ${a.status?.hostname ?? ''} ${a.status?.fqdn ?? ''}`, q)),
+    agents.filter((a) => (!tile || TILES[tile](a)) && matches(`${a.name} ${a.id} ${kinds[a.kind] ?? a.kind} ${a.version} ${a.status?.build ?? ''} ${agentAddr(a)} ${agentState(a)} ${a.status?.hostname ?? ''} ${a.status?.fqdn ?? ''}`, q)),
     sort,
-    (a, k) => ({ name: a.name, kind: kinds[a.kind] ?? a.kind, version: a.version, state: agentState(a), seen: a.last_seen, addr: agentAddr(a), cert: a.cert_not_after }[k]),
+    (a, k) => ({ name: a.name, kind: kinds[a.kind] ?? a.kind, version: a.version, state: agentState(a), seen: a.last_seen, addr: agentAddr(a), attention: -attention(a).length }[k]),
   ));
 
   const tokenView = $derived(sortRows(tokens, tokenSort, (t, k) => ({
@@ -220,8 +246,8 @@
     if (!(await ask({ title: 'Revoke agent', body: `"${a.name}" will no longer be let in.`, detail: 'Its certificate is rejected from the next report on. The device keeps running and keeps its local log; it just cannot report any more.', confirmLabel: 'Revoke', danger: true }))) return;
     try { await api(`/api/agents/${a.id}`, { method: 'DELETE' }); notify('Agent revoked'); load(); } catch (err) { notify((err as Error).message, true); }
   }
-  /// Let this one agent fetch its binary. The master switch under Settings
-  /// applies to all of them — this is about the first device, before the
+  /// Let this one agent fetch its binary. The rollout plan applies
+  /// to all of them — this is about the first device, before the
   /// whole workforce's turn.
   async function updateAgent(a: Agent) {
     const bin = binaries.find((b) => b.platform === selfReplacingPlatform(a.kind, a.status?.arch));
@@ -263,15 +289,15 @@
   }
 
   async function fetchRelease() {
-    // The dialog has to tell the truth, and the truth hangs on the master
-    // switch: with it on, the agents fetch the binary by themselves on their
+    // The dialog has to tell the truth, and the truth hangs on the
+    // rollout plan: while it is open, the agents fetch the binary by themselves on their
     // next report — then fetching is rolling out at the same time.
     if (!(await ask({
       title: rel?.rolls_out_at_once ? 'Fetch and roll out' : 'Fetch this version',
       body: `${rel?.server_update ? 'This release is newer than your server. Update the server first if possible. ' : ''}The latest release is downloaded and its signature checked against the configured key.`,
       detail: rel?.rolls_out_at_once
-        ? '"Update agents from here" is on, so this does not stop at the server: each supported Windows and Linux agent picks the new program up on its next report, within about half a minute. Switch it off first if you want to try one device.'
-        : 'Nothing is rolled out by this. The program lands on the server, ready to send to agents — that stays a separate, deliberate step.',
+        ? 'The rollout plan lets updates out right now, so this does not stop at the server: Windows and Linux agents pick the new program up on their next report, within about half a minute. Pause the rollout first if you want to try one device.'
+        : 'The program lands on the server. It reaches the devices when the rollout plan says so, or when you start it.',
       confirmLabel: rel?.rolls_out_at_once ? 'Fetch and roll out' : 'Fetch',
       danger: rel?.rolls_out_at_once,
     }))) return;
@@ -281,7 +307,7 @@
       // What was refused must not get lost: a build that only half arrived
       // is exactly what you go looking for later.
       if (r.refused.length) notify(`${r.tag}: ${r.platforms.join(', ')} stored, refused ${r.refused.join('; ')}`, true);
-      else notify(`${r.tag} stored for ${r.platforms.join(', ')}${rel?.rolls_out_at_once ? ' — agents pick it up now' : ' — roll it out when you are ready'}`);
+      else notify(`${r.tag} stored for ${r.platforms.join(', ')}${rel?.rolls_out_at_once ? ' — agents pick it up now' : ' — it goes out when the plan says so'}`);
       await Promise.all([loadRelease(), load()]);
     } catch (e) { notify((e as Error).message, true); }
     finally { relBusy = ''; }
@@ -405,8 +431,28 @@
   {/snippet}
 </PageHead>
 
-{#if admin}
+<div class="cards">
+  <button class="stat {count.offline ? 'is-bad' : 'is-ok'}" class:sel={tile === 'offline'} onclick={() => pickTile('offline')}>
+    <span class="label">Online</span><span class="value">{live.length - count.offline}<span class="of">/{live.length}</span></span><span class="sub">{count.offline ? `${count.offline} offline` : 'all reporting'}</span></button>
+  <button class="stat {count.attention ? 'is-bad' : 'is-ok'}" class:sel={tile === 'attention'} onclick={() => pickTile('attention')}>
+    <span class="label">Need attention</span><span class="value">{count.attention}</span><span class="sub">offline, blocked or waiting for you</span></button>
+  <button class="stat is-accent" class:sel={tile === 'outdated'} onclick={() => pickTile('outdated')}>
+    <span class="label">Update pending</span><span class="value">{count.outdated}</span><span class="sub">{rel?.installed_tag ? `not on ${rel.installed_tag} yet` : 'not on the staged program'}</span></button>
+  <button class="stat is-accent" class:sel={tile === 'learning'} onclick={() => pickTile('learning')}>
+    <span class="label">Learning</span><span class="value">{count.learning}</span><span class="sub">unknown traffic stays silent</span></button>
+</div>
+
+<nav class="tabs" aria-label="Agents sections">
+  {#each [['devices', 'Devices'], ['updates', 'Updates'], ['enrollment', 'Enrollment']] as [id, name]}
+    {#if admin || id !== 'updates'}
+      <button type="button" class:on={tab === id} aria-current={tab === id ? 'page' : undefined} onclick={() => pickTab(id as Tab)}>{name}</button>
+    {/if}
+  {/each}
+</nav>
+
+{#if tab === 'updates' && admin}
   {@const fresh = rel?.tag && (rel.tag !== rel.installed_tag || rel.platforms.some((p) => !rel?.installed_platforms.includes(p)))}
+  <Rollout {agents} {binaries} onorder={load} version={rel?.installed_tag ?? ''} onshow={showDevice} />
   <div class="card release">
     <!-- What sits here is two things in one: the binary the enrollment
          command installs, and the one an agent fetches when it renews. The
@@ -414,7 +460,7 @@
          value as in the "Version" column of the table below, so you can see
          without any arithmetic who is already on it. -->
     <div class="bins">
-      <div class="binhead">Agent programs<span class="spacer"></span><span class="muted">what the enrollment command installs</span></div>
+      <div class="binhead">Programs on this server<span class="spacer"></span><span class="muted small">for updates and new enrollments</span></div>
       <!-- Windows only, as long as nothing else is staged. The Mac service
            sits inside a bundle and cannot replace itself
            (`binaries::self_replacing_platform`) — a row saying "nothing
@@ -424,6 +470,7 @@
       {#each binaries.filter((b) => b.platform === 'windows' || b.platform === 'linux-amd64' || b.present) as b (b.platform)}
         <div class="bin">
           <b class="plat">{platformNames[b.platform] ?? b.platform}</b>
+          {#if b.version}<span class="badge ok" title="Signature checked against the release key">{b.version} signed</span>{/if}
           <div>
             <span class="mono">{b.file_name}</span>
             {#if b.present}
@@ -447,12 +494,12 @@
            replaces itself with it (`binaries::self_replacing_platform`). The
            `.deb` stays the first install. amd64 always shows; arm64 once
            something is staged, like the Mac. -->
-      <div class="cell-2 muted" style="padding:4px 0 0">Linux: upload the bare <span class="mono">deelpe</span> (<span class="mono">dist/deelpe-linux-&lt;arch&gt;</span> from <span class="mono">scripts/build-agent-deb.sh</span>), not the <span class="mono">.deb</span>. Agents from 0.1.4 on replace themselves with it.</div>
+      <div class="muted small">Linux: upload the bare <span class="mono">deelpe</span> (<span class="mono">dist/deelpe-linux-&lt;arch&gt;</span> from <span class="mono">scripts/build-agent-deb.sh</span>), not the <span class="mono">.deb</span>. Agents from 0.1.4 on replace themselves with it.</div>
     </div>
     <div class="rel-row">
       <div>
         <b>Release</b>
-        <div class="cell-2">
+        <div class="cell-2" style="max-width:none">
           {#if releases.error}
             <span class="badge bad">status unavailable</span> <span class="muted">{releases.error}</span>
           {:else if rel?.error}
@@ -472,13 +519,11 @@
             <div>Server {rel.server_update} available. See Overview for update instructions.</div>
           {/if}
           {#if rel?.check_enabled && rel.auto_fetch}
-            <div class="muted">
+            <div class="muted" style="white-space:normal">
               {#if rel.server_update}
                 Automatic downloads will wait for the server update.
-              {:else if rel.rolls_out_at_once}
-                Automatic download and rollout to Windows and Linux enabled.
               {:else}
-                Automatic download enabled. Rollout is manual.
+                New versions are downloaded by themselves. They reach the devices when the plan above says so.
               {/if}
             </div>
             {#if rel.auto_fetch_error}<div class="error">Automatic download failed — {rel.auto_fetch_error}</div>{/if}
@@ -498,8 +543,11 @@
   </div>
 {/if}
 
+{#if tab === 'devices'}
 <div class="toolbar">
   <SearchBox bind:value={q} placeholder="Name, address, version, state…" />
+  {#if tile}<span class="badge accent">{{ offline: 'offline', outdated: 'update pending', attention: 'needs attention', learning: 'learning' }[tile]}
+    <button class="iconbtn" onclick={() => (tile = null)} aria-label="Remove filter"><Icon name="x" size={11} /></button></span>{/if}
   <span class="spacer"></span>
   {#if admin && picked.size > 0}
     <!-- Every button says how many of the ticked agents it actually
@@ -545,18 +593,17 @@
           <th class="pick"><input type="checkbox" checked={allPicked} onchange={pickAll} disabled={view.length === 0}
             title="Select every agent the filter shows" aria-label="Select every agent the filter shows" /></th>
         {/if}
-        <SortHeader {sort} key="name" label="Name" />
-        <SortHeader {sort} key="kind" label="Kind" />
-        <SortHeader {sort} key="version" label="Version" />
+        <SortHeader {sort} key="name" label="Device" />
         <SortHeader {sort} key="state" label="State" />
-        <SortHeader {sort} key="seen" label="Last report" />
+        <SortHeader {sort} key="attention" label="Attention" />
+        <SortHeader {sort} key="version" label="Version" />
         <SortHeader {sort} key="addr" label="Address" />
-        <SortHeader {sort} key="cert" label="Certificate until" />
         <th><span class="th"></span></th>
       </tr></thead>
       <tbody>
         {#each view as a (a.id)}
           {@const cert = certState(a.cert_not_after)}
+          {@const why = attention(a)}
           <tr class="click" class:open={expanded === a.id} class:picked={picked.has(a.id)} onclick={() => toggle(a)}>
             {#if admin}
               <!-- A click on the checkbox does not expand the row. -->
@@ -565,51 +612,32 @@
                   aria-label="Select agent {a.name}" title="Shift-click selects a range" />
               </td>
             {/if}
-            <td><strong>{a.name}</strong><div class="cell-2 mono">{a.id}</div></td>
-            <td>{kinds[a.kind] ?? a.kind}{#if a.non_persistent}<div class="cell-2" title="Reset to its image every night; enrolls again on every boot as the same agent">non-persistent</div>{/if}</td>
-            <td class="mono">{a.version || '–'}{#if a.status?.build}<div class="cell-2 mono" title="First 12 characters of the agent file's SHA-256 — compare with Get-FileHash on the device">{a.status.build}</div>{/if}
-              {#if agentOutdated(a, binaries)}<div class="cell-2"><span class="badge warn" title="This agent runs a different program than the one uploaded here. With &quot;Update agents from here&quot; on (Settings → Interfaces) it fetches the new one by itself on its next report; otherwise roll it out the way you always do.">outdated</span></div>{/if}</td>
-            <td>{#if a.revoked_at}<span class="badge bad">revoked</span>{:else if a.online}<span class="badge ok"><span class="dot"></span> online</span>{:else}<span class="badge warn"><span class="dot"></span> offline</span>{/if}</td>
-            <td class="nowrap">{ago(a.last_seen)}</td>
+            <td><strong>{a.name}</strong><div class="cell-2">{kinds[a.kind] ?? a.kind}{a.non_persistent ? ' · non-persistent' : ''}</div></td>
+            <td>{#if a.revoked_at}<span class="badge bad">revoked</span>{:else if a.online}<span class="badge ok"><span class="dot"></span> online</span>{:else}<span class="badge warn"><span class="dot"></span> offline</span>{/if}
+              <div class="cell-2">{ago(a.last_seen)}</div></td>
+            <td>{#if why.length}<span class="badge {why[0].short === 'offline' || why[0].short.startsWith('in review') ? 'warn' : 'bad'}" title={why[0].what}>{why[0].short}</span>{#if why.length > 1}<div class="cell-2">and {why.length - 1} more</div>{/if}{:else}<span class="muted">–</span>{/if}</td>
+            <td class="mono">{a.version || '–'}{#if TILES.outdated(a)}<div class="cell-2">{a.update_sent_at ? 'update sent' : a.update_requested ? 'update ordered' : 'update pending'}</div>{/if}</td>
             <td class="mono">{agentAddr(a)}</td>
             <td class="nowrap">
-              {#if cert === 'ok'}{fmtTime(a.cert_not_after)}
-              {:else}
-                {#if cert === 'expired'}
-                  <span class="badge bad" title="The agent can no longer connect — renewal needs a certificate that still works. Enroll the device again, then revoke and delete this entry.">expired</span>
-                {:else}
-                  <span class="badge warn" title="The agent renews it by itself on its next report.">renews now</span>
-                {/if}
-                <div class="cell-2">{fmtTime(a.cert_not_after)}</div>
-              {/if}
-            </td>
-            <td class="nowrap">
               <button class="btn sm ghost" onclick={(e) => { e.stopPropagation(); showAlertsFor({ agent: a.id, name: a.name }); }} title="Show only alerts from this agent">Alerts</button>
-              {#if admin}
-                {#if a.revoked_at}
-                  <button class="btn sm ghost danger" onclick={(e) => { e.stopPropagation(); deleteAgent(a); }}>Delete</button>
-                {:else}
-                  {#if a.update_requested && updateStuck(a)}
-                    <button class="btn sm ghost danger" onclick={(e) => { e.stopPropagation(); updateAgent(a); }} title="Requested {fmtTime(a.update_requested)}, and the agent has reported since without acting on it. Almost always this means it runs a version from before self-update and cannot see the order — that one version has to be rolled out by hand once (docs/INSTALL.md). Its own log, below, says so if it tried and failed.">not picked up</button>
-                  {:else if a.update_requested}
-                    <button class="btn sm ghost" disabled title="Requested {fmtTime(a.update_requested)} — it goes out with the agent's next report and clears itself once the agent runs the uploaded program.">Update sent</button>
-                  {:else if agentOutdated(a, binaries)}
-                    <button class="btn sm ghost" onclick={(e) => { e.stopPropagation(); updateAgent(a); }} title="Have this one agent fetch the uploaded program on its next report — without the switch under Settings, which applies to all of them.">Update</button>
-                  {/if}
-                  {#if canFinishLearning(a)}
-                    {#if a.learn_confirm_requested}
-                      <button class="btn sm ghost" disabled title="Requested {fmtTime(a.learn_confirm_requested)} — it goes out with the agent's next report and clears itself once the agent reports “active”.">Finishing…</button>
-                    {:else}
-                      <button class="btn sm ghost" onclick={(e) => { e.stopPropagation(); finishLearning(a); }} title="End the learning phase: what it learned counts as known, new and deviating traffic is reported from then on.">Finish learning</button>
-                    {/if}
-                  {/if}
-                  <button class="btn sm ghost danger" onclick={(e) => { e.stopPropagation(); revoke(a); }}>Revoke</button>
-                {/if}
+              {#if admin && !a.revoked_at && agentOutdated(a, binaries)}
+                <button class="btn sm ghost" disabled={!!(a.update_requested || a.update_sent_at) && !updateStuck(a)} onclick={(e) => { e.stopPropagation(); updateAgent(a); }} title="Update this one device on its next report, without waiting for the plan.">{updateStuck(a) ? 'Try again' : a.update_requested || a.update_sent_at ? 'Update sent' : 'Update now'}</button>
               {/if}
             </td>
           </tr>
           {#if expanded === a.id}
-            <tr class="sub"><td colspan={admin ? 9 : 8}>
+            <tr class="sub"><td colspan={admin ? 7 : 6}>
+              {#each why as w}<p class="error"><b>{w.short}</b> — {w.what}</p>{/each}
+              {#if admin}
+                <div class="acts">
+                  {#if a.revoked_at}
+                    <button class="btn sm danger" onclick={() => deleteAgent(a)}>Delete</button>
+                  {:else}
+                    {#if canFinishLearning(a)}<button class="btn sm" disabled={!!a.learn_confirm_requested} onclick={() => finishLearning(a)}>{a.learn_confirm_requested ? 'Finishing…' : 'Finish learning'}</button>{/if}
+                    <button class="btn sm danger" onclick={() => revoke(a)}>Revoke</button>
+                  {/if}
+                </div>
+              {/if}
               {#if a.status}
                 <div class="kv">
                   <span class="k">Host</span><span>{a.status.hostname}{#if a.status.fqdn}<div class="cell-2 mono" title="Fully qualified name. The short name above is resolved by mechanisms that can be spoofed — this is the one that counts as evidence.">{a.status.fqdn}</div>{/if}</span>
@@ -636,7 +664,9 @@
                       {/each}
                     </span>
                   {/if}
-                  <span class="k">Fingerprint</span><span class="mono">{a.cert_fingerprint}</span>
+                  <span class="k">Certificate</span><span>until {fmtTime(a.cert_not_after)}{#if cert === 'due'} <span class="badge" title="The agent renews it by itself on its next report.">renews by itself</span>{/if}<div class="cell-2 mono" style="max-width:none">{a.cert_fingerprint}</div></span>
+                  <span class="k">Program</span><span class="mono" title="First 12 characters of the agent file's SHA-256">{a.status.build || '–'}</span>
+                  <span class="k">Agent ID</span><span class="mono">{a.id}</span>
                 </div>
               {:else}<span class="muted">No status report yet.</span>{/if}
 
@@ -685,7 +715,9 @@
   </div>
   {/if}
 </div>
+{/if}
 
+{#if tab === 'enrollment'}
 <div class="card">
   <div class="card-head"><h2>Enrollment tokens</h2><span class="spacer"></span><span class="muted small">good for as many enrollments as they were created for</span></div>
   {#if tokens.length === 0}
@@ -713,6 +745,7 @@
   </div>
   {/if}
 </div>
+{/if}
 
 {#if showToken}
   <Modal title="Enroll agent" subtitle={created ? 'The token is shown only once.' : 'One token per device, or one for a whole rollout.'} onclose={() => (showToken = false)}>
@@ -798,7 +831,7 @@
           <span class="mono">arm64</span> package instead:
         </p>
         <div class="copy"><code style="white-space:pre-wrap">{DEB_INSTALL}</code><button class="btn sm" onclick={() => copy(DEB_INSTALL)}><Icon name="copy" size={14} /> Copy</button></div>
-        <p style="margin-bottom:6px"><b>2.</b> Enroll. Updates afterwards come from this dashboard (the Linux program under Agent programs):</p>
+        <p style="margin-bottom:6px"><b>2.</b> Enroll. Updates afterwards come from this dashboard (the Linux program under Updates):</p>
       {:else}
         <p class="hint" style="margin-top:0">
           No agent program stored on the server for this platform, so the command below only enrolls — you have to
@@ -841,13 +874,22 @@
 {/if}
 
 <style>
+  button.stat { border: 0; text-align: left; cursor: pointer; font: inherit; }
+  button.stat:hover { background: var(--panel-2); }
+  button.stat.sel { background: var(--accent-2); }
+  .of { color: var(--muted); }
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--border-strong); margin-bottom: 16px; }
+  .tabs button { border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; padding: 8px 14px; cursor: pointer; font-family: var(--font-mono); font-size: 11.5px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+  .tabs button:hover { color: var(--text); }
+  .tabs button.on { color: var(--accent); border-bottom-color: var(--accent); }
+  .acts { display: flex; gap: 8px; margin-bottom: 12px; }
   .release { margin-bottom: 14px; padding: 12px 14px; }
   .rel-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   .bins { display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
   .bin { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
   /* A fixed width, so the file names line up under one another and the eye
      finds the platform before it reads anything. */
-  .bin .plat { min-width: 74px; flex: none; }
+  .bin .plat { width: 96px; flex: none; }
   .binhead { display: flex; align-items: baseline; gap: 10px; font-weight: 600; margin-bottom: 2px; }
   .bin .spacer { flex: 1; }
   .rel-row .spacer { flex: 1; }
