@@ -889,6 +889,9 @@ Keys can also be managed with a browser session (administrator):
 never expires) answers once with the field `key`, `DELETE /api/keys/{id}`
 removes one.
 
+**Wazuh:** a ready-made fetch script and rules are in
+[integrations/wazuh](../integrations/wazuh/README.md).
+
 ## Email notifications
 
 Nobody sits in front of the dashboard at three in the morning. Settings →

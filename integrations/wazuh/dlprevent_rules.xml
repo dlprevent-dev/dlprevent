@@ -1,0 +1,99 @@
+<!--
+  DLPrevent rules for Wazuh 4.x. IDs 100500-100549.
+  Events are JSON: dlprevent.alert.* (alerts), dlprevent.audit.* (audit log,
+  Enterprise only), dlprevent.feed.* (the fetch script itself).
+  Wazuh's own JSON decoder reads them, no decoder file is needed.
+-->
+<group name="dlprevent,">
+
+  <!-- Alerts. A verdict without a rule of its own stays a notice. -->
+  <rule id="100500" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="dlprevent.alert.verdict">\.+</field>
+    <description>DLPrevent: notice ($(dlprevent.alert.verdict)) on $(dlprevent.alert.origin)</description>
+  </rule>
+
+  <rule id="100501" level="10">
+    <if_sid>100500</if_sid>
+    <field name="dlprevent.alert.verdict">^deviation$</field>
+    <description>DLPrevent: unusual data flow on $(dlprevent.alert.origin), process $(dlprevent.alert.process)</description>
+    <mitre><id>T1048</id></mitre>
+    <group>dlprevent_alarm,</group>
+  </rule>
+
+  <rule id="100502" level="12">
+    <if_sid>100500</if_sid>
+    <field name="dlprevent.alert.verdict">^hard_limit$</field>
+    <description>DLPrevent: too many files read in $(dlprevent.alert.path) on $(dlprevent.alert.origin)</description>
+    <mitre><id>T1039</id></mitre>
+    <group>dlprevent_alarm,</group>
+  </rule>
+
+  <rule id="100503" level="12">
+    <if_sid>100500</if_sid>
+    <field name="dlprevent.alert.verdict">^denied$</field>
+    <description>DLPrevent: forbidden destination or access on $(dlprevent.alert.origin), process $(dlprevent.alert.process)</description>
+    <mitre><id>T1048</id></mitre>
+    <group>dlprevent_alarm,</group>
+  </rule>
+
+  <!-- Before 100501/100503 in effect: a child of each, so it wins. -->
+  <rule id="100504" level="12">
+    <if_sid>100500,100501,100503</if_sid>
+    <field name="dlprevent.alert.via">^LLM guard:</field>
+    <description>DLPrevent: $(dlprevent.alert.via) on $(dlprevent.alert.origin)</description>
+    <group>dlprevent_guard,</group>
+  </rule>
+
+  <!-- A NAS alert may come without a user; the connector sends null then. -->
+  <rule id="100510" level="14" frequency="3" timeframe="600">
+    <if_matched_group>dlprevent_alarm</if_matched_group>
+    <same_field>dlprevent.alert.user</same_field>
+    <field name="dlprevent.alert.user" negate="yes">^null$</field>
+    <description>DLPrevent: several alarms for $(dlprevent.alert.user) within 10 minutes</description>
+    <mitre><id>T1048</id></mitre>
+  </rule>
+
+  <!-- The fetch script could not reach or read the central server. -->
+  <rule id="100520" level="8" ignore="3600">
+    <decoded_as>json</decoded_as>
+    <field name="dlprevent.feed.error">\.+</field>
+    <description>DLPrevent: alerts are not being fetched: $(dlprevent.feed.error)</description>
+  </rule>
+
+  <!-- Audit log (Enterprise audit forwarding). -->
+  <rule id="100530" level="3">
+    <decoded_as>json</decoded_as>
+    <field name="dlprevent.audit.action">\.+</field>
+    <description>DLPrevent audit: $(dlprevent.audit.action) by $(dlprevent.audit.user)</description>
+  </rule>
+
+  <rule id="100531" level="5">
+    <if_sid>100530</if_sid>
+    <field name="dlprevent.audit.action">^login_failed$</field>
+    <description>DLPrevent: failed dashboard sign-in</description>
+    <mitre><id>T1110</id></mitre>
+    <group>authentication_failed,</group>
+  </rule>
+
+  <rule id="100532" level="10" frequency="5" timeframe="300">
+    <if_matched_sid>100531</if_matched_sid>
+    <description>DLPrevent: repeated failed dashboard sign-ins</description>
+    <mitre><id>T1110</id></mitre>
+    <group>authentication_failures,</group>
+  </rule>
+
+  <rule id="100533" level="10">
+    <if_sid>100530</if_sid>
+    <field name="dlprevent.audit.action" type="pcre2">^(agent_revoke|agent_delete|rule_delete|source_delete|guard_profile_delete|connector_update|connector_delete|siem_update)$</field>
+    <description>DLPrevent: protection or reporting changed: $(dlprevent.audit.action) by $(dlprevent.audit.user)</description>
+    <mitre><id>T1562.001</id></mitre>
+  </rule>
+
+  <rule id="100534" level="8">
+    <if_sid>100530</if_sid>
+    <field name="dlprevent.audit.action" type="pcre2">^(user_create|second_factor_reset|totp_disable|passkey_remove|sso_update|api_key_create)$</field>
+    <description>DLPrevent: account or sign-in changed: $(dlprevent.audit.action) by $(dlprevent.audit.user)</description>
+    <mitre><id>T1098</id></mitre>
+  </rule>
+</group>

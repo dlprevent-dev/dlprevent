@@ -344,7 +344,8 @@ kernels and architectures.
   runs only on a click. Any OpenAI-compatible endpoint: Ollama in your own
   network, where nothing leaves the house, or a hosted one such as Infomaniak.
   Off by default; what went out is stored word for word next to the answer.
-- **API keys** for a SIEM or a script.
+- **API keys** for a SIEM or a script. [Rules and a fetch script for Wazuh](integrations/wazuh/README.md)
+  are included.
 
 ## Blocking on Windows: what is caught and what is not
 
