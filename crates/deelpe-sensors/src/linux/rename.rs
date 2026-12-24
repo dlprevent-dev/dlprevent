@@ -87,7 +87,9 @@ impl Sensor for Renames {
                 io::Error::last_os_error()
             );
         }
-        let fan = AsyncFd::new(unsafe { OwnedFd::from_raw_fd(fd) })?;
+        // SAFETY: `fd` is fresh from `fanotify_init` and has no other owner; the
+        // `OwnedFd` keeps it open until the `AsyncFd` is dropped.
+        let fan = unsafe { AsyncFd::register(OwnedFd::from_raw_fd(fd)) }?;
         let mut mounts = mark(fd)?;
         tracing::info!(
             "FAN_RENAME active on {:?}",
