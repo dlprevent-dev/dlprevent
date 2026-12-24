@@ -43,6 +43,7 @@ check is not in the app: it has been the central server's job since
 | `apps/macos/DeelpeBar` | Menu-bar app (Swift) |
 | `apps/web` | Central server interface (Svelte), embedded into the server binary |
 | `packaging` | LaunchDaemon, LaunchAgent, systemd units, Dockerfile, .deb, .rpm |
+| `integrations/wazuh` | Wazuh rules, the script that fetches the alerts, setup guide |
 
 The access meter (a fixed emergency brake plus a learned baseline) and the
 wire format between agent and central server live in `deelpe-core`: syslog
@@ -197,6 +198,11 @@ with the `CREATEDB` right (only `central_wire.rs` runs without one); see
 [SERVER.md](SERVER.md#development) for a local setup.
 `crates/deelpe/tests/central_live.rs` runs only with `DEELPE_TEST_CENTRAL_*`
 set, against a real instance, and is skipped otherwise.
+
+The Wazuh integration has its own two tests, which CI does not run:
+`python3 integrations/wazuh/test_alerts.py` (needs `openssl`) and
+`test_rules.py` beside it, against a running Wazuh manager container. Run
+them after a change there, and after one to the fields of `/api/alerts`.
 
 **Whoever touches `crates/deelpe-winagent` or `crates/deelpe-sensors/src/windows`
 runs `cargo win`.** Fourteen of the Windows agent's sixteen modules carry
