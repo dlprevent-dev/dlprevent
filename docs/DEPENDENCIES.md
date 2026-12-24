@@ -4,7 +4,7 @@ Every package this project pulls in directly, grouped by the artifact that
 ships it. Purpose: before updating an app, see which packages that update
 touches.
 
-Snapshot: 2026-12-24, workspace version 0.3.8. Declared = the range in the
+Snapshot: 2026-12-24, workspace version 0.3.9. Declared = the range in the
 manifest, Resolved = what `Cargo.lock` / `package-lock.json` currently pin.
 Regenerate with the commands at the bottom.
 
@@ -32,7 +32,7 @@ index below.
 | Package | Declared | Resolved | Features |
 |---|---|---|---|
 | anyhow | 1 | 1.0.104 | |
-| serde | 1 | 1.0.229 | derive |
+| serde | 1 | 1.0.230 | derive |
 | serde_json | 1 | 1.0.157 | |
 | thiserror | 1 | 1.0.69 | |
 | tokio | 1 | 1.55.0 | rt-multi-thread, macros, process, io-util, net, time, sync, signal |
