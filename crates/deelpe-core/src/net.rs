@@ -17,6 +17,10 @@ use chrono::{DateTime, Utc};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a silent connection is kept for the next request. Has to stay
+/// below the 30 s after which the server closes it (hyper's default
+/// `header_read_timeout`, see the server's `tls.rs`).
+const KEEP_IDLE: Duration = Duration::from_secs(20);
 /// Timeout for the agent program; see [`Client::binary`].
 const BINARY_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -95,6 +99,7 @@ impl Client {
             .add_root_certificate(ca) // reqwest 0.13 without roots feature: only this CA counts
             .identity(identity)
             .timeout(TIMEOUT)
+            .pool_idle_timeout(KEEP_IDLE)
             .user_agent(ua.to_string())
             .build()?;
         Ok(Self {
@@ -341,6 +346,55 @@ pub async fn enroll(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The server closes a connection after 30 s of silence, and the agent
+    /// reports every 30 s: on a kept connection the two met, and the report
+    /// failed with "peer closed connection".
+    #[tokio::test]
+    async fn a_connection_the_server_is_about_to_close_is_not_used_again() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        // Answers every request on a connection and names the connection.
+        tokio::spawn(async move {
+            for n in 1.. {
+                let (mut s, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    while s.read(&mut buf).await.unwrap_or(0) > 0 {
+                        let r = format!("HTTP/1.1 200 OK\r\ncontent-length: 1\r\n\r\n{n}");
+                        s.write_all(r.as_bytes()).await.unwrap();
+                    }
+                });
+            }
+        });
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(Vec::<String>::new())
+            .unwrap()
+            .self_signed(&key)
+            .unwrap()
+            .pem();
+        let client = Client::new(&Credentials {
+            url: url.clone(),
+            agent_id: String::new(),
+            ca_pem: cert.clone(),
+            cert_pem: cert,
+            key_pem: key.serialize_pem(),
+        })
+        .unwrap();
+        let connection = || async {
+            let r = client.http.get(&url).send().await.unwrap();
+            r.text().await.unwrap()
+        };
+        assert_eq!(connection().await, "1");
+        assert_eq!(connection().await, "1", "kept for requests in a row");
+        // Only for the jump: with a stopped clock the request timeout would
+        // fire while a socket is being waited for.
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(25)).await;
+        tokio::time::resume();
+        assert_eq!(connection().await, "2");
+    }
 
     /// A certificate that expires in `days` days.
     fn cert_expiring_in(days: i64) -> String {

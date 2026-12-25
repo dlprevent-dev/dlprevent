@@ -791,6 +791,7 @@ dependencies = [
  "sha2 0.11.0",
  "thiserror 1.0.69",
  "time",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",

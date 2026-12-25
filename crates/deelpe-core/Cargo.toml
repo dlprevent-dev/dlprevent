@@ -35,3 +35,6 @@ extract = ["dep:zip", "dep:quick-xml", "dep:lopdf"]
 # What an agent needs: capture, reporting, local log. The server has no
 # use for any of it.
 net = ["signing", "dep:reqwest", "dep:rcgen", "dep:rustls-pki-types", "dep:sha2", "dep:x509-parser", "dep:time", "dep:tracing-subscriber"]
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
