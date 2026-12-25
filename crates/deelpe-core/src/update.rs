@@ -10,13 +10,20 @@
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
-/// This many times the same checksum is tried, then it is quiet until the
-/// restart. Without the limit, an agent whose download keeps breaking
+/// This many times the same checksum is tried, then it is quiet for
+/// [`QUIET`]. Without the limit, an agent whose download keeps breaking
 /// fetches four and a half megabytes on every report — and the central does
 /// keep ordering the update, because it keeps seeing the old fingerprint.
 const MAX_ATTEMPTS: u8 = 3;
+
+/// After this long the same checksum gets another round. Three attempts are
+/// over in two minutes: a central that was unreachable for that long, or a
+/// disk that was full, must not cost the device the update until somebody
+/// restarts its service.
+const QUIET: Duration = Duration::from_secs(6 * 60 * 60);
 
 /// What is left of the update attempts between two rounds.
 ///
@@ -25,7 +32,7 @@ const MAX_ATTEMPTS: u8 = 3;
 /// attempt.
 #[derive(Default)]
 pub struct Updater {
-    tried: Option<(String, u8)>,
+    tried: Option<(String, u8, Instant)>,
 }
 
 impl Updater {
@@ -34,16 +41,23 @@ impl Updater {
     /// uploaded something else, and that may well be the thing that fixes
     /// the last failure.
     pub fn may_try(&mut self, sha: &str) -> bool {
+        self.may_try_at(sha, Instant::now())
+    }
+
+    fn may_try_at(&mut self, sha: &str, now: Instant) -> bool {
         match &mut self.tried {
-            Some((s, n)) if s == sha => {
+            Some((s, n, since)) if s == sha && now.duration_since(*since) < QUIET => {
                 if *n >= MAX_ATTEMPTS {
                     return false;
                 }
                 *n += 1;
+                if *n == MAX_ATTEMPTS {
+                    warn!(want = short(sha), "last attempt at this agent program for now; if it fails too, the next one follows in {} hours or after a restart", QUIET.as_secs() / 3600);
+                }
                 true
             }
             _ => {
-                self.tried = Some((sha.to_string(), 1));
+                self.tried = Some((sha.to_string(), 1, now));
                 true
             }
         }
@@ -142,7 +156,7 @@ pub fn swap(exe: &Path, bytes: &[u8]) -> Result<()> {
     // starts with "access denied" without saying to what. That is exactly
     // what `service::repair_access` cleans up after on every start; here the
     // error does not arise in the first place.
-    std::fs::write(&new, bytes).with_context(|| format!("writing {}", new.display()))?;
+    write_program(&new, bytes).with_context(|| format!("writing {}", new.display()))?;
     let _ = std::fs::remove_file(&old);
     std::fs::rename(exe, &old).with_context(|| format!("moving {} aside", exe.display()))?;
     if let Err(e) = std::fs::rename(&new, exe) {
@@ -159,6 +173,22 @@ pub fn swap(exe: &Path, bytes: &[u8]) -> Result<()> {
         );
     }
     Ok(())
+}
+
+/// The new program, executable and on the disk before anything is renamed. A
+/// rename can outlive a power cut that the contents did not: the service
+/// would then have an empty file for a program, and nothing left to repair
+/// it with.
+fn write_program(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut f = std::fs::File::create(path)?;
+    f.write_all(bytes)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        f.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+    }
+    f.sync_all()
 }
 
 /// Clear away the previous version.
@@ -387,5 +417,15 @@ mod tests {
         // Something else uploaded: that may be exactly the thing that fixes
         // the failure.
         assert!(u.may_try("bb"));
+    }
+
+    #[test]
+    fn a_checksum_given_up_on_gets_another_round_later() {
+        let mut u = Updater::default();
+        let start = Instant::now();
+        while u.may_try_at("aa", start) {}
+        assert!(!u.may_try_at("aa", start + QUIET - Duration::from_secs(1)));
+        assert!(u.may_try_at("aa", start + QUIET));
+        assert!(u.may_try_at("aa", start + QUIET), "a whole round");
     }
 }
