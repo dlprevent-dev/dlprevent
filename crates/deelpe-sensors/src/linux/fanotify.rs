@@ -139,9 +139,9 @@ pub(super) struct Ctx {
     tainted: TaintTable,
     modified: std::collections::HashSet<(u32, (u64, u64))>,
     opened: Opened,
-    /// Binary → SHA-256, keyed by size and mtime as well: a swapped binary
-    /// must not keep the identity of the one that was checked.
-    hashes: HashMap<(PathBuf, u64, i64), String>,
+    /// Binary → SHA-256: a swapped binary must not keep the identity of the
+    /// one that was checked.
+    hashes: HashMap<Version, String>,
     /// Our own PID: the service reads the alert log and the config itself,
     /// and that is not a file access worth reporting.
     own: u32,
@@ -157,6 +157,15 @@ impl Default for Ctx {
             own: std::process::id(),
         }
     }
+}
+
+/// A file as it was when it was hashed.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct Version {
+    inode: (u64, u64),
+    size: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
 }
 
 type Inode = Option<(u64, u64)>;
@@ -541,33 +550,24 @@ fn stat_of(fd: &OwnedFd) -> (Option<(u64, u64)>, Option<u32>) {
 /// nothing: `Unknown` is the identity that is always worth a line anyway.
 pub(super) fn process_ref(ctx: &mut Ctx, pid: u32) -> ProcessRef {
     let ppid = ppid_of(pid);
-    let Some(exe) = readlink(&format!("/proc/{pid}/exe")) else {
-        let gone = format!("pid {pid}");
-        return ProcessRef {
-            pid,
-            ppid,
-            responsible: None,
-            path: PathBuf::from(&gone),
-            identity: ProcessIdentity::Unknown { path: gone },
-        };
-    };
+    named(ctx, pid, exe_of(pid), ppid)
+}
+
+/// The process with the identity of its binary: its hash, or its path alone
+/// if it cannot be read.
+pub(super) fn named(ctx: &mut Ctx, pid: u32, exe: Option<Exe>, ppid: Option<u32>) -> ProcessRef {
+    let sha256 = exe.as_ref().and_then(|e| hash_of(ctx, e));
+    let path = exe.map_or_else(|| format!("pid {pid}"), |e| e.path);
     ProcessRef {
         pid,
         ppid,
         responsible: None,
-        path: PathBuf::from(&exe),
-        identity: identity_of(ctx, exe),
-    }
-}
-
-/// The identity of a binary: its hash, or its path alone if it cannot be
-/// read.
-pub(super) fn identity_of(ctx: &mut Ctx, exe: String) -> ProcessIdentity {
-    match hash_of(ctx, &PathBuf::from(&exe)) {
-        Some(sha256) => ProcessIdentity::Hashed { path: exe, sha256 },
-        // Unreadable binary (a container's own mount namespace, a race with
-        // exit): reported rather than silently trusted.
-        None => ProcessIdentity::Unknown { path: exe },
+        path: PathBuf::from(&path),
+        identity: match sha256 {
+            Some(sha256) => ProcessIdentity::Hashed { path, sha256 },
+            // Unreadable, or gone: reported rather than silently trusted.
+            None => ProcessIdentity::Unknown { path },
+        },
     }
 }
 
@@ -587,22 +587,55 @@ pub(super) fn cmdline(pid: u32) -> Option<String> {
     (!args.is_empty()).then(|| args.join(" "))
 }
 
-/// SHA-256 of the binary, cached by size and mtime.
+/// The program of a process, held by the file itself and not by its name.
+///
+/// The name is whatever the owner of the process makes of it: with the binary
+/// deleted, `/proc/<pid>/exe` reads "/home/x/tool (deleted)", and a named pipe
+/// put there under exactly that name would keep whoever opens it waiting for
+/// ever. A program that runs is a regular file, whatever lies there now.
+pub(super) struct Exe {
+    pub(super) path: String,
+    file: std::fs::File,
+}
+
+/// Opens without reading (`O_PATH`): that raises no event and waits for
+/// nobody, so it may run before the open guard has answered.
+pub(super) fn exe_of(pid: u32) -> Option<Exe> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_PATH)
+        .open(format!("/proc/{pid}/exe"))
+        .ok()?;
+    let path = readlink(&format!("/proc/self/fd/{}", file.as_raw_fd()))?;
+    Some(Exe { path, file })
+}
+
+/// SHA-256 of the binary, cached by what a change of the file cannot leave as
+/// it was; the time of change is not for its owner to set.
 ///
 // ponytail: hashed synchronously in the read loop — a first sighting of a
 // very large binary stalls the drain, and a stalled drain overflows the
 // kernel queue. Read in chunks so at least the memory stays bounded. If a
 // binary ever shows up big enough to cost events, the identity has to be
 // filled in off the event path (`spawn_blocking`), not made cheaper.
-fn hash_of(ctx: &mut Ctx, path: &PathBuf) -> Option<String> {
+fn hash_of(ctx: &mut Ctx, exe: &Exe) -> Option<String> {
     use std::io::Read;
-    let md = std::fs::metadata(path).ok()?;
-    let mtime = std::os::linux::fs::MetadataExt::st_mtime(&md);
-    let key = (path.clone(), md.len(), mtime);
+    use std::os::unix::fs::MetadataExt;
+    let md = exe.file.metadata().ok()?;
+    if !md.is_file() {
+        return None;
+    }
+    let key = Version {
+        inode: (md.dev(), md.ino()),
+        size: md.size(),
+        modified: (md.mtime(), md.mtime_nsec()),
+        changed: (md.ctime(), md.ctime_nsec()),
+    };
     if let Some(h) = ctx.hashes.get(&key) {
         return Some(h.clone());
     }
-    let mut f = std::fs::File::open(path).ok()?;
+    let mut f = std::fs::File::open(format!("/proc/self/fd/{}", exe.file.as_raw_fd())).ok()?;
     let mut hasher = <sha2::Sha256 as sha2::Digest>::new();
     let mut chunk = [0u8; 64 * 1024];
     loop {
@@ -621,7 +654,7 @@ fn hash_of(ctx: &mut Ctx, path: &PathBuf) -> Option<String> {
     // binary on the machine back through the hashing above at once, which
     // is the one thing this cache exists to prevent.
     if ctx.hashes.len() >= MAX_HASHES {
-        if let Some(old) = ctx.hashes.keys().next().cloned() {
+        if let Some(old) = ctx.hashes.keys().next().copied() {
             ctx.hashes.remove(&old);
         }
     }
@@ -661,6 +694,43 @@ sysfs /sys sysfs ro,nosuid,nodev,noexec,relatime 0 0
 /dev/vda1 /etc/hosts ext4 rw,relatime 0 0
 //srv/GL /mnt/Meine\\040Freigabe cifs rw,relatime 0 0
 ";
+
+    /// Whoever runs a program decides what its path says and what lies there.
+    /// Asked for the name, that used to be a pipe without a writer, and the
+    /// sensor waited on it for good.
+    #[test]
+    fn a_program_is_known_by_its_file_and_not_by_its_path() {
+        let dir = std::env::temp_dir().join(format!("deelpe-exe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("tool");
+        std::fs::copy("/bin/sleep", &exe).unwrap();
+        let mut child = std::process::Command::new(&exe).arg("60").spawn().unwrap();
+        let pid = child.id();
+        // Until the exec is through, the process is still this one.
+        while readlink(&format!("/proc/{pid}/exe")).as_deref() != exe.to_str() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::fs::remove_file(&exe).unwrap();
+        let trap = CString::new(format!("{} (deleted)", exe.display())).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(trap.as_ptr(), 0o600) }, 0);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(process_ref(&mut Ctx::default(), pid).identity));
+        let identity = rx.recv_timeout(std::time::Duration::from_secs(10));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let sha256 = <sha2::Sha256 as sha2::Digest>::digest(std::fs::read("/bin/sleep").unwrap())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let path = trap.into_string().unwrap();
+        assert_eq!(
+            identity.expect("the sensor hangs"),
+            ProcessIdentity::Hashed { path, sha256 }
+        );
+    }
 
     /// The kernel names the source of a copy after the copy.
     #[test]
