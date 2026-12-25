@@ -620,7 +620,11 @@ async fn report(
     // withdrawn — and at the next upload this one machine would help itself
     // to that too, unasked. Told for the first time: remember when, so that
     // the dashboard sees who was told and did nothing.
-    let mark = if due.is_none()
+    //
+    // A report without a status (the last one before a restart) does not say
+    // which program runs, so it settles nothing.
+    let mark = if r.status.is_some()
+        && due.is_none()
         && (agent.update_requested.is_some() || agent.update_sent_at.is_some())
     {
         Some(sqlx::query("UPDATE agents SET update_requested = NULL, update_sent_at = NULL, update_sent_sha = NULL WHERE id = $1").bind(agent.id))
@@ -1324,6 +1328,64 @@ mod report_tests {
         report_running(&st, &fp, &sha[..12]).await;
         assert_eq!(sent(&pool).await, (None, None), "it runs it now");
         assert!(!crate::rollout::fleet(&st).await.unwrap()[0].outdated);
+        std::fs::remove_dir_all(&st.data_dir).ok();
+    }
+
+    /// An agent restarting into an update sends its last report without a
+    /// status. That says nothing about which program runs: read as "nothing
+    /// due", it wiped the order and the mark, and an update that then failed
+    /// looked like one never sent.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_report_without_a_status_leaves_the_order_and_its_mark_alone(pool: PgPool) {
+        let fp = endpoint_with_a_rule(&pool).await;
+        let st = state(pool.clone());
+        let sha = upload(&st, b"MZ ein neues Programm");
+        sqlx::query("UPDATE agents SET update_requested = now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+        report_running(&st, &fp, "0123456789ab").await;
+        let told = sent(&pool).await;
+        assert!(told.0.is_some());
+
+        report_with(&st, &fp, None).await;
+        assert_eq!(sent(&pool).await, told);
+        // Back with the old program: still ordered, still the first time.
+        let again = report_running(&st, &fp, "0123456789ab").await;
+        assert_eq!(again.config.update_to_sha256, Some(sha));
+        assert_eq!(sent(&pool).await, told);
+        std::fs::remove_dir_all(&st.data_dir).ok();
+    }
+
+    /// "Start now" was pressed for the program lying there. A device that was
+    /// off at the time must not take it as leave for the next version, past
+    /// the plan and past the pilot group.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_order_does_not_carry_over_to_the_next_program(pool: PgPool) {
+        let fp = endpoint_with_a_rule(&pool).await;
+        let st = state(pool.clone());
+        let install = async |bytes: &[u8]| {
+            crate::binaries::install_signed(&st, "windows", bytes, "1.0.0", "sig")
+                .await
+                .unwrap()
+        };
+        install(b"MZ eins").await;
+        report_running(&st, &fp, "0123456789ab").await;
+        assert_eq!(crate::rollout::start(&st).await.unwrap(), 1);
+
+        // The same file once more is not another program.
+        install(b"MZ eins").await;
+        assert!(crate::rollout::fleet(&st).await.unwrap()[0].requested);
+
+        install(b"MZ zwei").await;
+        assert_eq!(
+            report_running(&st, &fp, "0123456789ab")
+                .await
+                .config
+                .update_to_sha256,
+            None
+        );
+        assert_eq!(sent(&pool).await, (None, None), "nor told of this one");
         std::fs::remove_dir_all(&st.data_dir).ok();
     }
 

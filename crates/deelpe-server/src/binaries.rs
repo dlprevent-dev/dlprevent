@@ -334,7 +334,9 @@ async fn upload(
             .map_err(|e| bad(format!("{e:#}")))?;
         version = Some(stated);
     } else {
-        install(&st, &platform, &body).map_err(|e| bad(format!("{e:#}")))?;
+        install(&st, &platform, &body)
+            .await
+            .map_err(|e| bad(format!("{e:#}")))?;
         // No key here to check it with — but the agents may carry one. The
         // statement is passed on as it came; an agent with the key checks
         // it, and without it an agent carrying the key would never update.
@@ -387,10 +389,11 @@ async fn remove(
 /// half file that somebody installs. And **nothing** is checked here —
 /// whoever arrives here already has their check behind them (the signature on
 /// the release, and on an upload whenever a key exists).
-pub fn install(st: &Shared, platform: &str, bytes: &[u8]) -> anyhow::Result<()> {
+pub async fn install(st: &Shared, platform: &str, bytes: &[u8]) -> anyhow::Result<()> {
     let path =
         path_for(st, platform).ok_or_else(|| anyhow::anyhow!("unknown platform {platform}"))?;
     check_header(platform, bytes)?;
+    crate::rollout::withdraw_orders(st, platform, bytes).await?;
     write_atomic(&path, bytes)?;
     // An unsigned program carries no statement; one left over from the
     // previous program would only make the agents refuse this one.
@@ -463,6 +466,7 @@ pub async fn install_signed(
     let path =
         path_for(st, platform).ok_or_else(|| anyhow::anyhow!("unknown platform {platform}"))?;
     check_header(platform, bytes)?;
+    crate::rollout::withdraw_orders(st, platform, bytes).await?;
     write_atomic(&statement_path(&path), statement.as_bytes())?;
     write_atomic(&path, bytes)?;
     held[platform] = serde_json::json!(version);
@@ -506,7 +510,7 @@ fn check_header(platform: &str, bytes: &[u8]) -> anyhow::Result<()> {
     }
 }
 
-fn hex(b: &[u8]) -> String {
+pub(crate) fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 

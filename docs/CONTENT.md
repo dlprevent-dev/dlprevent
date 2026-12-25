@@ -72,14 +72,20 @@ Not readable, and therefore *unscannable*:
 |---|---|
 | encrypted | password-protected |
 | no text, only a picture | a scanned PDF; there is no text recognition |
-| too big | over 50 MB, over 200 MB unpacked, or more than 20 MB of text |
+| too big | over 50 MB, over 200 MB unpacked, more than 20 MB of text, or more memory than the check may use |
 | damaged | broken, or cut off |
-| unknown format | everything else: `.doc`, `.xls`, archives, pictures |
+| unknown format | everything else: `.doc`, `.xls`, `.xlsb`, archives, pictures. Also a document with a part in such a format: an embedded object, a file attached to a PDF, a font that does not say which characters it shows |
 | took too long | 10 seconds per file |
 | not readable | locked, or no rights |
 
 What was read before the end counts: a hit in the first 20 MB of text is a
-hit.
+hit. Only a file that used up the memory leaves nothing behind.
+
+Text that tracked changes removed is still in the file and is checked too, as
+is a workbook embedded in a document. Pictures inside a document are not
+looked at, and the document counts as read. Office files and PDFs are read in
+a separate process of the agent with at most 512 MB of memory, so for a moment
+you may see a second `deelpe` or `deelpe-winagent.exe`.
 
 ## What is stored
 

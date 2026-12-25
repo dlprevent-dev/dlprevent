@@ -18,13 +18,13 @@ use deelpe_core::copies::{alert_for, already_told, to_quarantine};
 use deelpe_core::correlate::Alert;
 use deelpe_core::event::FileEvent;
 use deelpe_core::extract::Inspector;
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{Mutex, Notify, RwLock, Semaphore};
+use tokio::sync::{Mutex, Notify, RwLock};
 
 /// Copies waiting for their check. Each holds one open handle.
 const QUEUE: usize = 4_096;
@@ -34,8 +34,10 @@ pub struct Checker {
     pub cfg: Arc<RwLock<Config>>,
     pub state: Arc<Mutex<State>>,
     pub filed: Arc<Notify>,
-    waiting: std::sync::Mutex<HashSet<String>>,
-    at_once: Arc<Semaphore>,
+    /// Copies in the queue or being checked; `true` once they were written
+    /// again meanwhile.
+    waiting: std::sync::Mutex<HashMap<String, bool>>,
+    slots: crate::slots::Slots,
 }
 
 impl Checker {
@@ -51,7 +53,7 @@ impl Checker {
             state,
             filed,
             waiting: Default::default(),
-            at_once: Arc::new(Semaphore::new(4)),
+            slots: Default::default(),
         })
     }
 
@@ -60,32 +62,44 @@ impl Checker {
         let key = deelpe_core::path::norm(&copy.path.to_string_lossy());
         {
             let mut w = self.waiting.lock().unwrap_or_else(|e| e.into_inner());
-            if w.contains(&key) {
+            if let Some(again) = w.get_mut(&key) {
+                *again = true;
                 return;
             }
             if w.len() >= QUEUE {
                 tracing::warn!(file = %copy.path.display(), "content check: too many copies waiting, this one is not checked");
                 return;
             }
-            w.insert(key.clone());
+            w.insert(key.clone(), false);
         }
         // Now: a copy tool is gone by the time its copy is read.
         let user = User::of(folder.pid).ok();
         let name = crate::procuser::of(folder.pid);
+        let account = name.as_ref().and_then(|u| u.sid.clone());
+        let user = Arc::new(user);
         let me = self.clone();
         tokio::spawn(async move {
-            let _place = me.at_once.clone().acquire_owned().await;
-            let worker = me.clone();
-            let done = tokio::task::spawn_blocking(move || {
-                worker.check(&copy, folder, user.as_ref(), name);
-            });
-            if let Err(e) = done.await {
-                tracing::warn!("content check of a copy failed: {e}");
+            loop {
+                let _place = me.slots.take(account.as_deref().unwrap_or_default()).await;
+                let (worker, user) = (me.clone(), user.clone());
+                let (copy, folder, name) = (copy.clone(), folder.clone(), name.clone());
+                let done = tokio::task::spawn_blocking(move || {
+                    worker.check(&copy, folder, (*user).as_ref(), name);
+                });
+                if let Err(e) = done.await {
+                    tracing::warn!("content check of a copy failed: {e}");
+                }
+                // The end of a slow copy may have been written while its
+                // first part was being read.
+                let mut w = me.waiting.lock().unwrap_or_else(|e| e.into_inner());
+                match w.get_mut(&key) {
+                    Some(again) if *again => *again = false,
+                    _ => {
+                        w.remove(&key);
+                        break;
+                    }
+                }
             }
-            me.waiting
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&key);
         });
     }
 

@@ -114,4 +114,21 @@ JSON
         cmp "$src" "$dst" ;;
     esac
 done
+# An Office file is read in a second process. The rule is still "quarantine".
+src=$dir/strict/content.docx
+python3 - "$src" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("[Content_Types].xml", "<Types/>")
+    z.writestr("word/document.xml", "<w:document><w:p><w:t>35202-12</w:t><w:t>34567-1</w:t></w:p></w:document>")
+PY
+chmod 644 "$src"
+runuser -u "$user" -- cp "$src" "$home/"
+sleep 3
+alert=$(grep -F "copied to $home/content.docx\"" /var/lib/deelpe/alerts.jsonl | tail -1 || true)
+echo "content docx: $alert"
+[[ ! -e $home/content.docx && $alert == *"copy quarantined"* ]]
+# That process is the agent and not somebody who reads a protected folder.
+! grep -F '"/usr/bin/deelpe' /var/lib/deelpe/alerts.jsonl
+! pgrep -f __read-file
 echo "content rules passed"

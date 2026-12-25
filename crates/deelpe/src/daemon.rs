@@ -699,10 +699,7 @@ async fn self_update(
         &slot,
         env!("CARGO_PKG_VERSION"),
     )?;
-    // The permissions of the file it replaces: `fs::write` creates 0644.
     swap(&exe, &bytes)?;
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755))
-        .context("making the new program executable")?;
     tracing::info!(
         bytes = bytes.len(),
         want = short(want),

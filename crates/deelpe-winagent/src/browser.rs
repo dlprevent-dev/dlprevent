@@ -19,10 +19,9 @@
 //! running as LocalSystem, so the second form applies, and for that Firefox
 //! needs `IsPerUser: false` in the `ContentAnalysis` policy.
 
-use anyhow::Result;
-// `Context` is used only by the named pipe, and that exists only on Windows.
+// Used only by the named pipe, and that exists only on Windows.
 #[cfg(windows)]
-use anyhow::Context;
+use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use deelpe_core::config::Config;
 #[cfg(any(windows, test))]
@@ -508,29 +507,40 @@ fn carries_content(connector: u64) -> bool {
     matches!(connector, 2 | 3 | 5)
 }
 
+/// Who is asking at the pipe. Settled once, when the program connects: a PID
+/// goes to somebody else as soon as its process has ended, while the
+/// connection can live on in another one. Asked per request, the file would
+/// then be opened with that stranger's rights.
+#[cfg(any(windows, test))]
+struct Asker {
+    user: Option<crate::procuser::User>,
+    account: String,
+}
+
 /// Hold the content rules against what the browser is about to send. `path`
 /// is the one the browser named: it is opened as its user, who has the drive
 /// letters.
 #[cfg(any(windows, test))]
 async fn inspect(
     rules: Arc<Inspector>,
-    pid: u32,
+    asker: Arc<Asker>,
     path: Option<PathBuf>,
     text: Option<Pasted>,
     cut: bool,
     wait: std::time::Duration,
 ) -> Vec<ContentFinding> {
-    // Every check may hold tens of megabytes. Moved into the work: a check
-    // nobody waits for any more still occupies its place.
-    static AT_ONCE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    // Moved into the work: a check nobody waits for any more still occupies
+    // its place.
+    static SLOTS: std::sync::LazyLock<crate::slots::Slots> =
+        std::sync::LazyLock::new(Default::default);
     let checker = rules.clone();
     let work = async move {
-        let place = AT_ONCE.acquire().await.ok()?;
+        let place = SLOTS.take(&asker.account).await?;
         tokio::task::spawn_blocking(move || {
             let _place = place;
             let mut found = Vec::new();
             if let Some(p) = path {
-                found = checker.file(&p, crate::procuser::open_as(pid, &p));
+                found = checker.file(&p, crate::procuser::open_as(asker.user.as_ref(), &p));
             }
             if let Some(Pasted(t)) = text {
                 found.extend(checker.text(&t, cut.then_some(Unscannable::TooBig)));
@@ -689,11 +699,31 @@ pub fn pipe_path(base: &str) -> String {
 /// access for creator and administrators, read and write for everyone.
 ///
 /// "Everyone" sounds wide and is not: under
-/// `ProtectedPrefix\Administrators\` only an administrator may create, and
-/// that is exactly the protection. Read and write **has** to be allowed for
+/// `ProtectedPrefix\Administrators\` only an administrator may create the
+/// pipe; what keeps others from joining it is [`listen`]. Read and write **has** to be allowed for
 /// everyone — the browser runs as an ordinary user and would otherwise not
 /// get at its own watchdog.
+#[cfg(any(windows, test))]
 const PIPE_DACL: &str = "D:(A;OICI;GA;;;CO)(A;OICI;GA;;;BA)(A;OICI;GRGW;;;WD)";
+/// While the instances are being created, see [`create_all`].
+#[cfg(windows)]
+const DACL_CLOSED: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)";
+
+/// As many as Windows lets a pipe have. All of them are ours, see [`listen`].
+// ponytail: 254 browsers at once per pipe; a terminal server with more needs
+// a second pipe name, which only Firefox could be told.
+#[cfg(windows)]
+const INSTANCES: usize = 254;
+
+/// Connections one account may hold over both pipes, so that nobody can use
+/// up the instances for the others. A browser opens one.
+#[cfg(windows)]
+const PER_ACCOUNT: usize = 32;
+
+/// How long a message may take once it has begun. Each keeps up to
+/// [`MAX_MESSAGE`] in memory.
+#[cfg(windows)]
+const MESSAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Elsewhere there is no named pipe a browser reports to. The protocol and
 /// the verdict over it -- [`verdict`], [`alert_for`] -- are checked on every
@@ -704,8 +734,7 @@ pub async fn serve(
     _cfg: Arc<RwLock<Config>>,
     _rules: Arc<RwLock<Arc<Inspector>>>,
     _blocked: tokio::sync::mpsc::Sender<Blocked>,
-) -> Result<()> {
-    Ok(())
+) {
 }
 
 #[cfg(windows)]
@@ -714,36 +743,205 @@ pub async fn serve(
     cfg: Arc<RwLock<Config>>,
     rules: Arc<RwLock<Arc<Inspector>>>,
     blocked: tokio::sync::mpsc::Sender<Blocked>,
-) -> Result<()> {
-    let path = pipe_path(base);
-    tracing::info!(pipe = %path, "content analysis: listening for browsers");
-    let mut first = true;
+) {
+    // While nobody listens the browsers let everything through, so this never
+    // gives up.
     loop {
-        // The security descriptor is a raw pointer and must not live across
-        // any `await`, otherwise the task is no longer `Send`. So it comes
-        // into being and passes away inside this synchronous function, once
-        // per pipe instance — one SDDL conversion per connection, which does
-        // not show next to a browser dialog.
-        let server = create_pipe(&path, first)?;
-        first = false;
-        server
-            .connect()
-            .await
-            .with_context(|| format!("accept on {path}"))?;
-        let cfg = cfg.clone();
-        let rules = rules.clone();
-        let blocked = blocked.clone();
-        tokio::spawn(async move {
-            if let Err(e) = talk(server, cfg, rules, blocked).await {
-                // A browser that throws the connection away is not a fault
-                // of the service — but we want to see it when it piles up.
-                tracing::debug!("content analysis: connection ended: {e:#}");
-            }
-        });
+        if let Err(e) = listen(base, &cfg, &rules, &blocked).await {
+            tracing::warn!("content analysis on pipe '{base}' stopped, starting again: {e:#}");
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
     }
 }
 
-/// Create one pipe instance with the SDK's access list.
+/// Listen with every instance the pipe can have, and never let go of one.
+///
+/// Browsers open the pipe with `GENERIC_WRITE`, and on a pipe that includes
+/// the right to add an instance; the access list cannot tell the two apart.
+/// `ProtectedPrefix\Administrators` only guards the **first** instance. In the
+/// lab (2026-12-25) an account without any rights added one of its own to the
+/// running service's pipe, and from there it can answer a browser with "let it
+/// through". With no instance left to add, it cannot.
+#[cfg(windows)]
+async fn listen(
+    base: &str,
+    cfg: &Arc<RwLock<Config>>,
+    rules: &Arc<RwLock<Arc<Inspector>>>,
+    blocked: &tokio::sync::mpsc::Sender<Blocked>,
+) -> Result<()> {
+    let path = pipe_path(base);
+    let mut tasks = tokio::task::JoinSet::new();
+    let attend = |pipe| attend(pipe, cfg.clone(), rules.clone(), blocked.clone());
+    let all = create_all(&path)?;
+    // After `tasks`, so that it goes first.
+    let _gate = Gate::over(&path, &all[0])?;
+    for pipe in all {
+        tasks.spawn(attend(pipe));
+    }
+    tracing::info!(pipe = %path, instances = tasks.len(), "content analysis: listening for browsers");
+    loop {
+        tokio::select! {
+            // None of them ends by itself.
+            gone = tasks.join_next() => anyhow::bail!("an instance ended: {gone:?}"),
+            _ = tokio::time::sleep(std::time::Duration::from_secs(5)), if tasks.len() < INSTANCES => {
+                if let Ok(pipe) = create_pipe(&path, false) {
+                    tasks.spawn(attend(pipe));
+                }
+            }
+        }
+    }
+}
+
+/// The pipes that are open to everyone at the moment, each with a handle to
+/// close it by.
+#[cfg(windows)]
+static OPEN: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::os::windows::io::OwnedHandle>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// Closes its pipe to everyone once we stop listening on it.
+#[cfg(windows)]
+struct Gate(String);
+
+#[cfg(windows)]
+impl Gate {
+    fn over(path: &str, pipe: &tokio::net::windows::named_pipe::NamedPipeServer) -> Result<Self> {
+        use std::os::windows::io::{AsRawHandle, BorrowedHandle};
+        let handle = unsafe { BorrowedHandle::borrow_raw(pipe.as_raw_handle()) };
+        let handle = handle.try_clone_to_owned().context("pipe handle")?;
+        OPEN.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(path.to_string(), handle);
+        Ok(Gate(path.to_string()))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Gate {
+    fn drop(&mut self) {
+        let mut open = OPEN.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(h) = open.remove(&self.0) {
+            shut(&self.0, &h);
+        }
+    }
+}
+
+/// Before the service ends: no new instances for anybody. The instances go
+/// one after the other, and in the lab a program that kept trying had taken
+/// the place of the first ones before the last was gone. It would then have
+/// sat in the pipe of the restarted service.
+#[cfg(windows)]
+pub fn shut_pipes() {
+    for (path, h) in OPEN.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        shut(path, h);
+    }
+}
+
+#[cfg(windows)]
+fn shut(path: &str, handle: &std::os::windows::io::OwnedHandle) {
+    if let Err(e) = set_access(handle, DACL_CLOSED) {
+        tracing::warn!("content analysis: {path} stays open while stopping: {e:#}");
+    }
+}
+
+/// One instance: a client, then the next one. Disconnected and not closed in
+/// between, see [`listen`].
+#[cfg(windows)]
+async fn attend(
+    mut pipe: tokio::net::windows::named_pipe::NamedPipeServer,
+    cfg: Arc<RwLock<Config>>,
+    rules: Arc<RwLock<Arc<Inspector>>>,
+    blocked: tokio::sync::mpsc::Sender<Blocked>,
+) {
+    loop {
+        let r = match pipe.connect().await {
+            Ok(()) => talk(&mut pipe, &cfg, &rules, &blocked).await,
+            Err(e) => {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                Err(e.into())
+            }
+        };
+        if let Err(e) = r {
+            // A browser that throws the connection away is not a fault of
+            // the service — but we want to see it when it piles up.
+            tracing::debug!("content analysis: connection ended: {e:#}");
+        }
+        let _ = pipe.disconnect();
+    }
+}
+
+/// All instances, with the pipe closed to everyone until the last one exists.
+#[cfg(windows)]
+fn create_all(path: &str) -> Result<Vec<tokio::net::windows::named_pipe::NamedPipeServer>> {
+    let first = match create_pipe(path, true) {
+        Ok(p) => p,
+        // A program that kept its end open across our restart keeps the
+        // pipe's name alive. Not listening at all would be the worse answer.
+        Err(e) => {
+            tracing::warn!("content analysis: somebody still holds the pipe: {e:#}");
+            create_pipe(path, false)?
+        }
+    };
+    set_access(&first, DACL_CLOSED)?;
+    let mut all = vec![first];
+    while all.len() < INSTANCES {
+        match create_pipe(path, false) {
+            Ok(p) => all.push(p),
+            Err(e) => {
+                tracing::warn!(
+                    "content analysis: {} of {INSTANCES} instances: {e:#}",
+                    all.len()
+                );
+                break;
+            }
+        }
+    }
+    set_access(&all[0], PIPE_DACL)?;
+    Ok(all)
+}
+
+/// Set the access list of the whole pipe, not only of this instance.
+#[cfg(windows)]
+fn set_access(pipe: &impl std::os::windows::io::AsRawHandle, sddl: &str) -> Result<()> {
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Security::{SetKernelObjectSecurity, DACL_SECURITY_INFORMATION};
+    with_descriptor(sddl, |psd| unsafe {
+        SetKernelObjectSecurity(HANDLE(pipe.as_raw_handle()), DACL_SECURITY_INFORMATION, psd)
+    })?
+    .context("access list of the content-analysis pipe")
+}
+
+/// `f` with the security descriptor `sddl` spells out.
+#[cfg(windows)]
+fn with_descriptor<T>(
+    sddl: &str,
+    f: impl FnOnce(windows::Win32::Security::PSECURITY_DESCRIPTOR) -> T,
+) -> Result<T> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::Foundation::{LocalFree, HLOCAL};
+    use windows::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    let sddl = HSTRING::from(sddl);
+    let mut psd = windows::Win32::Security::PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(sddl.as_ptr()),
+            SDDL_REVISION_1,
+            &mut psd,
+            None,
+        )
+        .context("DACL for the content-analysis pipe")?;
+    }
+    let out = f(psd);
+    unsafe {
+        let _ = LocalFree(Some(HLOCAL(psd.0)));
+    }
+    Ok(out)
+}
+
+/// Create one pipe instance, closed to everyone but administrators; see
+/// [`create_all`].
 ///
 /// `first` sets `FILE_FLAG_FIRST_PIPE_INSTANCE`: if somebody is already
 /// listening under this name, creation fails. That is exactly how it should
@@ -755,42 +953,30 @@ fn create_pipe(
     first: bool,
 ) -> Result<tokio::net::windows::named_pipe::NamedPipeServer> {
     use tokio::net::windows::named_pipe::{PipeMode, ServerOptions};
-    use windows::core::{HSTRING, PCWSTR};
-    use windows::Win32::Foundation::{LocalFree, HLOCAL};
-    use windows::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
-    };
-    use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
+    use windows::Win32::Security::SECURITY_ATTRIBUTES;
 
-    let sddl = HSTRING::from(PIPE_DACL);
-    let mut psd = PSECURITY_DESCRIPTOR::default();
-    unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            PCWSTR(sddl.as_ptr()),
-            SDDL_REVISION_1,
-            &mut psd,
-            None,
-        )
-        .context("DACL for the content-analysis pipe")?;
-    }
-    let mut sa = SECURITY_ATTRIBUTES {
-        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: psd.0,
-        bInheritHandle: false.into(),
-    };
-    let server = unsafe {
-        ServerOptions::new()
-            .first_pipe_instance(first)
-            .pipe_mode(PipeMode::Message)
-            .reject_remote_clients(true)
-            .in_buffer_size(PIPE_BUFFER)
-            .out_buffer_size(PIPE_BUFFER)
-            .create_with_security_attributes_raw(path, &mut sa as *mut _ as *mut std::ffi::c_void)
-    };
-    unsafe {
-        let _ = LocalFree(Some(HLOCAL(psd.0)));
-    }
-    server.with_context(|| format!("create {path}"))
+    with_descriptor(DACL_CLOSED, |psd| {
+        let mut sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: psd.0,
+            bInheritHandle: false.into(),
+        };
+        unsafe {
+            ServerOptions::new()
+                .first_pipe_instance(first)
+                .max_instances(INSTANCES)
+                .write_dac(true)
+                .pipe_mode(PipeMode::Message)
+                .reject_remote_clients(true)
+                .in_buffer_size(PIPE_BUFFER)
+                .out_buffer_size(PIPE_BUFFER)
+                .create_with_security_attributes_raw(
+                    path,
+                    &mut sa as *mut _ as *mut std::ffi::c_void,
+                )
+        }
+    })?
+    .with_context(|| format!("create {path}"))
 }
 
 /// Programs that have ever reported at the pipe — by **image path**, not by
@@ -887,17 +1073,59 @@ fn image_of(pid: u32) -> String {
     deelpe_sensors::windows::procinfo::image_path(pid).unwrap_or_default()
 }
 
+/// A connection that counts against its account's [`PER_ACCOUNT`].
+#[cfg(windows)]
+struct Counted(String);
+
+#[cfg(windows)]
+static CONNECTIONS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, usize>>,
+> = std::sync::LazyLock::new(Default::default);
+
+#[cfg(windows)]
+impl Counted {
+    fn new(account: &str) -> Option<Self> {
+        let mut c = CONNECTIONS.lock().unwrap_or_else(|e| e.into_inner());
+        let n = c.entry(account.to_string()).or_default();
+        if *n >= PER_ACCOUNT {
+            return None;
+        }
+        *n += 1;
+        Some(Counted(account.to_string()))
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Counted {
+    fn drop(&mut self) {
+        let mut c = CONNECTIONS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = c.get_mut(&self.0) {
+            *n -= 1;
+            if *n == 0 {
+                c.remove(&self.0);
+            }
+        }
+    }
+}
+
 /// One connection: read requests, judge, answer — until the browser leaves.
 #[cfg(windows)]
 async fn talk(
-    mut pipe: tokio::net::windows::named_pipe::NamedPipeServer,
-    cfg: Arc<RwLock<Config>>,
-    rules: Arc<RwLock<Arc<Inspector>>>,
-    blocked: tokio::sync::mpsc::Sender<Blocked>,
+    pipe: &mut tokio::net::windows::named_pipe::NamedPipeServer,
+    cfg: &RwLock<Config>,
+    rules: &RwLock<Arc<Inspector>>,
+    blocked: &tokio::sync::mpsc::Sender<Blocked>,
 ) -> Result<()> {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let client = client_of(&pipe);
+    let client = client_of(pipe);
+    let asker = Arc::new(Asker {
+        user: client.and_then(|pid| crate::procuser::User::of(pid).ok()),
+        account: client.and_then(crate::procuser::sid).unwrap_or_default(),
+    });
+    let Some(_counted) = Counted::new(&asker.account) else {
+        anyhow::bail!("{} already holds {PER_ACCOUNT} connections", asker.account);
+    };
     // Who the browser is, is otherwise only needed once something really
     // gets blocked: the signature check is the most expensive step here.
     let mut identity: Option<ProcessIdentity> = None;
@@ -925,8 +1153,15 @@ async fn talk(
         let mut buf = Vec::new();
         let mut piece = [0u8; 4096];
         let mut n = 0;
+        let mut until = None;
         loop {
-            let got = pipe.read(&mut piece).await?;
+            let got = match until {
+                None => pipe.read(&mut piece).await?,
+                Some(t) => tokio::time::timeout_at(t, pipe.read(&mut piece))
+                    .await
+                    .context("a message that never ended")??,
+            };
+            until.get_or_insert_with(|| tokio::time::Instant::now() + MESSAGE_WAIT);
             if got == 0 {
                 return Ok(());
             }
@@ -955,7 +1190,7 @@ async fn talk(
         let named = req.file_path.clone();
         // The letter becomes the share before any rule is asked.
         if let Some(p) = req.file_path.as_deref() {
-            req.file_path = Some(on_the_share(&pipe, p));
+            req.file_path = Some(on_the_share(pipe, p));
         }
         // Verdict and "does this concern anybody at all" in one grab: the
         // folder decides both, and locking twice would be waiting twice.
@@ -971,8 +1206,7 @@ async fn talk(
         let found = if content.is_empty() || !carries_content(req.connector) {
             Vec::new()
         } else {
-            let pid = client.unwrap_or(0);
-            inspect(content, pid, named, text, cut, INSPECT_WAIT).await
+            inspect(content, asker.clone(), named, text, cut, INSPECT_WAIT).await
         };
         if !found.is_empty() {
             tracing::info!(connector = req.connector, "{}", summary(&found));
@@ -1364,6 +1598,18 @@ mod tests {
     use super::*;
     use deelpe_core::config::Strict;
 
+    /// Whoever runs the tests.
+    fn asker() -> Arc<Asker> {
+        #[cfg(windows)]
+        let user = crate::procuser::User::of(std::process::id()).ok();
+        #[cfg(not(windows))]
+        let user = Some(crate::procuser::User);
+        Arc::new(Asker {
+            user,
+            account: String::new(),
+        })
+    }
+
     fn cfg(enforce: bool) -> Config {
         cfg_allowing(enforce, vec![])
     }
@@ -1710,7 +1956,7 @@ mod tests {
     ) -> (Option<String>, Vec<ContentFinding>) {
         let text = text.map(|t| Pasted(t.into()));
         let path = path.map(Into::into);
-        let found = inspect(rules, 1, path, text, false, INSPECT_WAIT).await;
+        let found = inspect(rules, asker(), path, text, false, INSPECT_WAIT).await;
         decide(folder.map(Into::into), found)
     }
 
@@ -1781,7 +2027,7 @@ mod tests {
         let late = |r| {
             inspect(
                 r,
-                1,
+                asker(),
                 Some(big.clone()),
                 None,
                 false,
@@ -1796,7 +2042,7 @@ mod tests {
         // A paste with its end missing as well.
         let cut = inspect(
             rules(Block, true),
-            1,
+            asker(),
             None,
             Some(Pasted("x".into())),
             true,

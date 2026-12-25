@@ -14,14 +14,15 @@
 //!   or a filesystem, which would hang every open on the machine on this
 //!   thread.
 //! * **The answer comes first.** The verdict reads `/proc` and nothing else;
-//!   naming the process for the alert, with the hash of its binary, runs
-//!   after the answer is written.
+//!   naming the process for the alert, with the hash of its binary, runs on
+//!   a thread of its own: it reads a file somebody else provides, and that
+//!   can take as long as they like.
 //! * **Fail-open.** A path that does not resolve, a process that is gone, a
 //!   lock that is poisoned: allowed. And when the listener dies, closing the
 //!   descriptor makes the kernel allow whatever was still waiting.
-//! * **Never a file of our own under a mark.** An open of ours there would
+//! * **The answering thread opens no file under a mark.** That open would
 //!   wait for the one thread that could answer it. `/proc` carries no mark,
-//!   and the binary of a process in a guarded folder is not hashed.
+//!   and `O_PATH` raises no event.
 //!
 //! What this does **not** do is refuse program starts
 //! (`FAN_OPEN_EXEC_PERM`). The kernel raises that event before the new
@@ -34,13 +35,12 @@
 // sweep, up to REMARK later; until then its files open freely. FAN_CREATE
 // would close that, but only a group that reports file handles gets it.
 
-use super::fanotify::{cmdline, identity_of, ppid_of, readlink, Ctx};
+use super::fanotify::{cmdline, exe_of, named, ppid_of, readlink, Ctx, Exe};
 use crate::Sensor;
 use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use chrono::Utc;
-use deelpe_core::event::{Event, FileAction, FileEvent, ProcessRef};
-use deelpe_core::identity::ProcessIdentity;
+use deelpe_core::event::{Event, FileAction, FileEvent};
 use std::cell::LazyCell;
 use std::collections::HashMap;
 use std::ffi::CString;
@@ -96,11 +96,52 @@ fn init() -> Result<OwnedFd> {
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+/// A refused open that still needs a name for the alert.
+struct Refused {
+    pid: u32,
+    exe: Option<Exe>,
+    ppid: Option<u32>,
+    client: Option<std::net::IpAddr>,
+    path: String,
+}
+
+/// So many refused opens may wait for their name; beyond that they are
+/// counted as dropped. The refusal itself never waits.
+const UNNAMED: usize = 1024;
+
+/// Ends when [`listen`] does.
+fn name_refused(refused: std::sync::mpsc::Receiver<Refused>, tx: mpsc::Sender<Event>) {
+    let mut ctx = Ctx::default();
+    for r in refused {
+        tracing::warn!("open guard: refused {} to PID {}", r.path, r.pid);
+        let file = FileEvent {
+            closed_file: None,
+            at: Utc::now(),
+            process: named(&mut ctx, r.pid, r.exe, r.ppid),
+            path: r.path.into(),
+            action: FileAction::Open,
+            target: None,
+            inode: None,
+            nlink: None,
+            argv: None,
+        };
+        if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send(Event::Blocked(file, r.client))
+        {
+            crate::filter::note_dropped();
+        }
+    }
+}
+
 /// Returning drops `fan`, and the kernel allows every open still waiting.
 fn listen(fan: OwnedFd, tx: mpsc::Sender<Event>) -> Result<()> {
     let fd = fan.as_raw_fd();
     let own = std::process::id();
-    let mut ctx = Ctx::default();
+    let (to_name, unnamed) = std::sync::mpsc::sync_channel(UNNAMED);
+    let events = tx.clone();
+    std::thread::Builder::new()
+        .name("open guard names".into())
+        .spawn(move || name_refused(unnamed, events))
+        .context("open guard thread for names")?;
     let mut clients = super::client::Clients::default();
     let mut marked: HashMap<(u64, u64), PathBuf> = HashMap::new();
     let mut next_mark = Instant::now();
@@ -137,7 +178,6 @@ fn listen(fan: OwnedFd, tx: mpsc::Sender<Event>) -> Result<()> {
         }
         let n = n as usize;
         let mut off = 0usize;
-        let mut blocked = Vec::new();
         while off + meta_len <= n {
             let meta = unsafe {
                 std::ptr::read_unaligned(buf[off..].as_ptr() as *const libc::fanotify_event_metadata)
@@ -166,32 +206,17 @@ fn listen(fan: OwnedFd, tx: mpsc::Sender<Event>) -> Result<()> {
                     .is_some_and(|p| crate::filter::refuses(p, || chain(pid), || *client));
             // Who it was, before the answer: a refused `cat` exits at once,
             // and afterwards `/proc/<pid>` is gone. Reads in `/proc` only.
-            let who = deny.then(|| (readlink(&format!("/proc/{pid}/exe")), ppid_of(pid), *client));
+            let refused = path.filter(|_| deny).map(|path| Refused {
+                pid,
+                exe: exe_of(pid),
+                ppid: ppid_of(pid),
+                client: *client,
+                path,
+            });
             respond(fd, efd.as_raw_fd(), !deny);
             drop(efd);
-            if let (Some(who), Some(p)) = (who, path) {
-                blocked.push((pid, who, p));
-            }
-        }
-        // Answered, all of them: now the slow part.
-        for (pid, (exe, ppid, client), path) in blocked {
-            tracing::warn!("open guard: refused {path} to PID {pid}");
-            let process = name(&mut ctx, pid, exe, ppid);
-            let file = FileEvent {
-                closed_file: None,
-                at: Utc::now(),
-                process,
-                path: path.into(),
-                action: FileAction::Open,
-                target: None,
-                inode: None,
-                nlink: None,
-                argv: None,
-            };
-            match tx.try_send(Event::Blocked(file, client)) {
-                Ok(()) => {}
-                Err(mpsc::error::TrySendError::Full(_)) => crate::filter::note_dropped(),
-                Err(mpsc::error::TrySendError::Closed(_)) => return Ok(()),
+            if refused.is_some_and(|r| to_name.try_send(r).is_err()) {
+                crate::filter::note_dropped();
             }
         }
     }
@@ -235,24 +260,6 @@ fn chain(mut pid: u32) -> Vec<String> {
         }
     }
     out
-}
-
-/// The process for the alert. A binary inside a guarded folder is named,
-/// not hashed: hashing opens it, and that open would wait on this thread.
-fn name(ctx: &mut Ctx, pid: u32, exe: Option<String>, ppid: Option<u32>) -> ProcessRef {
-    let exe = exe.unwrap_or_else(|| format!("pid {pid}"));
-    let identity = if exe.starts_with('/') && !crate::filter::is_guarded(&exe) {
-        identity_of(ctx, exe.clone())
-    } else {
-        ProcessIdentity::Unknown { path: exe.clone() }
-    };
-    ProcessRef {
-        pid,
-        ppid,
-        responsible: None,
-        path: PathBuf::from(exe),
-        identity,
-    }
 }
 
 /// Mark every directory under the guarded folders, unmark what fell out.
