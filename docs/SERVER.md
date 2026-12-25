@@ -592,15 +592,19 @@ out is the **rollout plan** (*Agents → Updates → Edit plan*):
 | **Right away** | Every new version, as the devices report in. |
 
 Times are in the server's time zone from the settings, not the device's.
-**Pause** stops the plan, *Start now* skips the wait for the current
-programs. **Update now** on one device, or above the list for the ones you
+**Pause** stops the plan and withdraws what *Start now* or *Update now* has
+ordered but the device has not fetched yet; *Resume* goes on with the plan
+only. *Start now* skips the wait for the current programs. The order counts
+for those programs: when you put another version on the server, devices that
+have not fetched the earlier one wait for the plan again. **Update now** on one device, or above the list for the ones you
 ticked, works at any time, whatever the plan says. A plan the server cannot
 read sends nothing.
 
 The server decides on every report, so nothing is downloaded to a device
 ahead of time. A device that is off during the window updates in the next
-one. Fifteen minutes after the order a device still on the old program shows
-as *update not picked up*.
+one. A device that keeps reporting but still runs the old program 90 seconds
+after the order shows as *update not picked up*. An agent tries a program
+three times, then again after six hours or after a restart of its service.
 
 The enterprise edition can put a pilot group and an observation time in
 front of the plan and stops by itself when devices fail.

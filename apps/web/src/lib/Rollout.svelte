@@ -69,10 +69,10 @@
     <h2>Rollout {version}</h2>
     {#if r}
       <span class="badge {STAGE[r.stage][0]}">{STAGE[r.stage][1]}</span>
-      {#if r.stage === 'paused'}
+      {#if r.stage === 'paused' && r.mode !== 'manual'}
         <button class="btn sm primary" onclick={() => send('/api/rollout/resume', 'POST', 'Rollout resumed')}>Resume</button>
-      {:else if r.stage !== 'done' && r.stage !== 'idle'}
-        <button class="btn sm" onclick={() => send('/api/rollout/pause', 'POST', 'Rollout paused')} title="Nothing more goes out. Devices that already updated stay as they are.">Pause</button>
+      {:else if !['paused', 'done', 'idle'].includes(r.stage)}
+        <button class="btn sm" onclick={() => send('/api/rollout/pause', 'POST', 'Rollout paused')} title="Nothing more goes out, and devices you started but that have not fetched it yet stay as they are. Resume follows the plan; for those devices press Start now again.">Pause</button>
       {/if}
       {#if pending && r.stage !== 'running'}<button class="btn sm" onclick={startNow}>Start now</button>{/if}
       <button class="btn sm" onclick={open}>Edit plan</button>

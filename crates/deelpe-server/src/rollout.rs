@@ -328,10 +328,10 @@ fn stage(
     if cur.paused {
         return (Stage::Paused, None);
     }
-    if open
-        .iter()
-        .any(|(d, g)| d.requested || cur.sends(*g, now, d.staged_at))
-    {
+    // The ones ordered by hand go at any time. What the rollout is doing is
+    // what the others are waiting for.
+    let open: Vec<_> = open.into_iter().filter(|(d, _)| !d.requested).collect();
+    if open.is_empty() || open.iter().any(|(d, g)| cur.sends(*g, now, d.staged_at)) {
         return (Stage::Running, None);
     }
     let next = open
@@ -426,6 +426,35 @@ pub(crate) fn check(b: Body, tz: Tz, now: DateTime<Utc>) -> Result<Plan, ApiErro
         from: b.from,
         to: b.to,
     })
+}
+
+/// An order was given for the program lying there at the time. Another one is
+/// about to take its place: whoever has not fetched it yet waits for the plan
+/// again, or for a new order. Called before the swap, so that no report in
+/// between gets the new program on the old order.
+pub async fn withdraw_orders(st: &Shared, platform: &str, bytes: &[u8]) -> anyhow::Result<()> {
+    use sha2::{Digest, Sha256};
+    let new = crate::binaries::hex(&Sha256::digest(bytes));
+    if crate::binaries::sha256_of(st, platform).as_deref() == Some(new.as_str()) {
+        return Ok(());
+    }
+    let ids: Vec<Uuid> = sqlx::query_as::<_, (Uuid, String, Option<String>)>(
+        "SELECT id, kind, status->>'arch' FROM agents WHERE update_requested IS NOT NULL OR update_sent_at IS NOT NULL",
+    )
+    .fetch_all(&st.pool)
+    .await?
+    .into_iter()
+    .filter(|(_, kind, arch)| {
+        let arch = arch.as_deref().unwrap_or_default();
+        crate::binaries::self_replacing_platform(kind, arch) == Some(platform)
+    })
+    .map(|(id, ..)| id)
+    .collect();
+    sqlx::query("UPDATE agents SET update_requested = NULL, update_sent_at = NULL, update_sent_sha = NULL WHERE id = ANY($1)")
+        .bind(&ids)
+        .execute(&st.pool)
+        .await?;
+    Ok(())
 }
 
 /// Nothing more goes out, open orders for single devices included. What a
@@ -599,6 +628,13 @@ mod tests {
             (Stage::Held, Some(until))
         );
         assert_eq!(stage(&c, &[(dev(false), Gate::Now)], late).0, Stage::Done);
+        // One device ordered by hand (and perhaps switched off for weeks) is
+        // not the rollout: the others still wait for their date.
+        let mut asked = dev(true);
+        asked.requested = true;
+        let both = [(asked, Gate::Follow), (dev(true), Gate::Follow)];
+        assert_eq!(stage(&c, &both, early).0, Stage::Waiting);
+        assert_eq!(stage(&c, &both[..1], early).0, Stage::Running);
 
         c.paused = true;
         assert!(!c.sends(Gate::Now, late, staged));

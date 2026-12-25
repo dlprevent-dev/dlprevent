@@ -131,6 +131,9 @@
   async function uploadBinary(platform: string, file: File, sig?: File) {
     const cur = binaries.find((b) => b.platform === platform);
     const running = [...new Set(agents.filter((a) => (platformFor(a.kind) === platform || selfReplacingPlatform(a.kind, a.status?.arch) === platform) && a.status?.build).map((a) => a.status!.build!))];
+    // Asked now: the plan may have been changed since the page was loaded,
+    // right here in the card above.
+    await loadRelease();
     if (rel?.rolls_out_at_once) {
       if (!(await ask({
         title: 'Upload and roll out',
@@ -291,7 +294,9 @@
   async function fetchRelease() {
     // The dialog has to tell the truth, and the truth hangs on the
     // rollout plan: while it is open, the agents fetch the binary by themselves on their
-    // next report — then fetching is rolling out at the same time.
+    // next report — then fetching is rolling out at the same time. Asked now:
+    // the plan may have been changed since the page was loaded.
+    await loadRelease();
     if (!(await ask({
       title: rel?.rolls_out_at_once ? 'Fetch and roll out' : 'Fetch this version',
       body: `${rel?.server_update ? 'This release is newer than your server. Update the server first if possible. ' : ''}The latest release is downloaded and its signature checked against the configured key.`,
