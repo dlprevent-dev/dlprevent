@@ -357,8 +357,10 @@ mod tests {
         let url = format!("http://{}", listener.local_addr().unwrap());
         // Answers every request on a connection and names the connection.
         tokio::spawn(async move {
-            for n in 1.. {
+            let mut n = 0;
+            loop {
                 let (mut s, _) = listener.accept().await.unwrap();
+                n += 1;
                 tokio::spawn(async move {
                     let mut buf = [0u8; 4096];
                     while s.read(&mut buf).await.unwrap_or(0) > 0 {
