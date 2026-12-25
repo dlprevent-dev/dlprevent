@@ -6,7 +6,8 @@
 //! positions and glyph widths. Not a layout engine: text comes in the order
 //! it is drawn.
 
-use std::collections::{BTreeMap, HashMap};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Instant;
@@ -19,6 +20,16 @@ use super::{Limits, Out, Reason};
 /// Unpacked content of one page or form. Parsed it takes many times that.
 const MAX_CONTENT: usize = 8 << 20;
 const MAX_CMAP: usize = 4 << 20;
+/// Codes have two bytes; what a font says about others is no width.
+const MAX_CODE: usize = 0x1_0000;
+/// Appended to a page. Where the parser meets something it does not know, it
+/// stops without a word, and then this one does not come out at the end.
+const LAST: &str = "DeelpeLast";
+/// So many different glyphs without a character are text. Fewer are ligatures,
+/// bullets and leader dots, which manuals set by troff and TeX are full of.
+// ponytail: a font that is broken for its ten digits alone passes. Telling
+// those apart takes the shapes, that is, text recognition.
+const NAMELESS: usize = 12;
 /// Fonts kept in memory at a time.
 const MAX_FONTS: usize = 64;
 /// Forms in forms. One that draws itself ends here.
@@ -83,8 +94,12 @@ fn document(
         text: String::new(),
         end: None,
         actual: Vec::new(),
+        nameless: HashSet::new(),
         problem: None,
     };
+    if doc.objects.values().any(is_attachment) {
+        walk.problem = Some(Reason::Unsupported);
+    }
     let (mut pages, mut blank) = (0, true);
     for page in doc.page_iter() {
         pages += 1;
@@ -108,6 +123,16 @@ fn document(
         None if blank => Err(Reason::NoTextLayer),
         None => Ok(()),
     }
+}
+
+/// A file in the file. Readers list it next to the pages.
+fn is_attachment(object: &Object) -> bool {
+    let dict = match object {
+        Object::Dictionary(d) => d,
+        Object::Stream(s) => &s.dict,
+        _ => return false,
+    };
+    dict.has(b"EF") || dict.has_type(b"EmbeddedFile")
 }
 
 fn count(bytes: &[u8], word: &[u8]) -> usize {
@@ -145,6 +170,8 @@ struct Font<'a> {
     widths: BTreeMap<u32, (u32, f64)>,
     default: f64,
     two_bytes: bool,
+    /// By code: looked at in [`Walk::nameless`].
+    checked: RefCell<Vec<bool>>,
 }
 
 /// The part of the graphics state that places text.
@@ -170,6 +197,8 @@ struct Walk<'a> {
     /// `/ActualText` of the marked spans around. Stands in for glyphs the font
     /// has no character for; LibreOffice writes digits like that.
     actual: Vec<Option<String>>,
+    /// Different glyphs without a character.
+    nameless: HashSet<usize>,
     /// Text that is there and could not be read.
     problem: Option<Reason>,
 }
@@ -267,26 +296,13 @@ impl<'a> Walk<'a> {
             .unpacked
             .checked_sub(content.len())
             .ok_or(Reason::TooBig)?;
-        let content = Content::decode(content).map_err(|e| reason(&e))?;
-        let named = |kind: &[u8], name: &Object| -> Option<&'a Object> {
-            self.dictionary(resources?.get(kind).ok()?)?
-                .get(name.as_name().ok()?)
-                .ok()
+        let doc = self.doc;
+        let named = |kind: &[u8], name: &[u8]| -> Option<&'a Object> {
+            let of_kind = doc.dereference(resources?.get(kind).ok()?).ok()?.1;
+            of_kind.as_dict().ok()?.get(name).ok()
         };
-        // Everything a name can stand for, before `self` is borrowed for good.
-        let mut names: HashMap<(&str, &[u8]), &'a Object> = HashMap::new();
-        for op in &content.operations {
-            let kind = match op.operator.as_str() {
-                "Tf" => "Font",
-                "Do" => "XObject",
-                _ => continue,
-            };
-            if let Some(name) = op.operands.first() {
-                if let (Ok(key), Some(object)) = (name.as_name(), named(kind.as_bytes(), name)) {
-                    names.insert((kind, key), object);
-                }
-            }
-        }
+        let content = [content, b"\n", LAST.as_bytes()].concat();
+        let mut complete = false;
         let mut s = State {
             ctm,
             font: None,
@@ -299,7 +315,10 @@ impl<'a> Walk<'a> {
         let mut stack = Vec::new();
         self.actual.clear();
         let (mut line, mut at) = (IDENTITY, IDENTITY);
-        for (i, op) in content.operations.iter().enumerate() {
+        // One at a time: all of them take a hundred times the page.
+        for (i, op) in Content::decode_iter(&content).enumerate() {
+            let op = op.map_err(|e| reason(&e))?;
+            complete = op.operator == LAST;
             if i % 256 == 0 && Instant::now() > self.deadline {
                 return Err(Reason::Timeout);
             }
@@ -331,7 +350,7 @@ impl<'a> Walk<'a> {
                 "Tw" => s.word_space = n(0),
                 "Tz" => s.scale = n(0) / 100.0,
                 "Tf" => {
-                    s.font = names.get(&("Font", name)).and_then(|f| self.font(f));
+                    s.font = named(b"Font", name).and_then(|f| self.font(f));
                     s.size = n(1);
                 }
                 "Tj" => self.show(&s, &mut at, op.operands.first()),
@@ -367,12 +386,15 @@ impl<'a> Walk<'a> {
                 }
                 "EMC" => drop(self.actual.pop()),
                 "Do" => {
-                    if let Some(form) = names.get(&("XObject", name)) {
+                    if let Some(form) = named(b"XObject", name) {
                         self.form(form, resources, s.ctm, depth)?;
                     }
                 }
                 _ => {}
             }
+        }
+        if !complete {
+            self.problem.get_or_insert(Reason::Corrupt);
         }
         Ok(())
     }
@@ -387,15 +409,16 @@ impl<'a> Walk<'a> {
             .font
             .as_ref()
             .and_then(|f| f.encoding.as_ref()?.bytes_to_string(bytes).ok());
-        if decoded.as_ref().is_none_or(|t| t.contains('\u{FFFD}')) {
-            if let Some(Some(actual)) = self.actual.last_mut() {
+        if let Some(Some(actual)) = self.actual.last_mut() {
+            if decoded.as_ref().is_none_or(|t| t.contains('\u{FFFD}')) {
                 decoded = Some(std::mem::take(actual));
             }
+        } else if decoded.is_some() {
+            self.nameless(s, bytes);
+        } else if !bytes.is_empty() {
+            self.problem.get_or_insert(Reason::Unsupported);
         }
         let (Some(text), Some(font)) = (decoded, &s.font) else {
-            if !bytes.is_empty() {
-                self.problem.get_or_insert(Reason::Unsupported);
-            }
             return;
         };
         let start = multiply(at, &s.ctm);
@@ -420,6 +443,30 @@ impl<'a> Walk<'a> {
         advance(at, font.length(bytes, s));
         let end = multiply(at, &s.ctm);
         self.end = Some((end[4], end[5]));
+    }
+
+    /// Counts glyphs that are drawn and stand for no character, as far as the
+    /// font says; `lopdf` leaves them out. A bullet or a leader dot is no
+    /// reason to call a whole manual unreadable.
+    fn nameless(&mut self, s: &State<'a>, bytes: &[u8]) {
+        let Some(font) = &s.font else { return };
+        let Some(encoding) = &font.encoding else {
+            return;
+        };
+        let mut checked = font.checked.borrow_mut();
+        for code in bytes.chunks(if font.two_bytes { 2 } else { 1 }) {
+            let n = code.iter().fold(0, |n, &b| n << 8 | usize::from(b));
+            if std::mem::replace(&mut checked[n], true) {
+                continue;
+            }
+            let glyph = encoding.bytes_to_string(code).unwrap_or_default();
+            if glyph.is_empty() || glyph.contains('\u{FFFD}') {
+                self.nameless.insert(n);
+                if self.nameless.len() >= NAMELESS {
+                    self.problem.get_or_insert(Reason::Unsupported);
+                }
+            }
+        }
     }
 
     fn font(&mut self, object: &'a Object) -> Option<Rc<Font<'a>>> {
@@ -472,9 +519,12 @@ impl<'a> Font<'a> {
                 // `first [w w w]` or `first last w`.
                 let mut rest = array(d, b"W");
                 while let [first, second, more @ ..] = rest {
+                    if widths.len() > MAX_CODE {
+                        break;
+                    }
                     let first = code(first);
                     if let Object::Array(list) = resolve(second) {
-                        for (c, w) in (first..).zip(list) {
+                        for (c, w) in (first..).zip(list).take(MAX_CODE) {
                             widths.insert(c, (c, number(resolve(w))));
                         }
                         rest = more;
@@ -489,7 +539,7 @@ impl<'a> Font<'a> {
             }
             None => {
                 let first = font.get(b"FirstChar").map_or(0, code);
-                for (c, w) in (first..).zip(array(font, b"Widths")) {
+                for (c, w) in (first..).zip(array(font, b"Widths")).take(MAX_CODE) {
                     widths.insert(c, (c, number(resolve(w))));
                 }
                 // The standard fonts may come without widths. Close enough:
@@ -510,6 +560,7 @@ impl<'a> Font<'a> {
             widths,
             default,
             two_bytes: composite,
+            checked: RefCell::new(vec![false; MAX_CODE]),
         }
     }
 
@@ -687,6 +738,54 @@ mod tests {
         };
         let late = extract(&Fixture::new(&good).0, &limits);
         assert_eq!(late.incomplete, Some(Reason::Timeout));
+    }
+
+    /// Each of these used to come back as read completely.
+    #[test]
+    fn text_that_was_passed_over_is_said_to_be_missing() {
+        // The parser stops at what it does not know, without a word.
+        let e = read(&pdf(
+            "BT /F1 12 Tf (abc) Tj ET ) BT /F1 12 Tf (4111 1111 1111 1111) Tj ET",
+            "",
+        ));
+        assert_eq!((&*e.text, e.incomplete), ("abc\n", Some(Reason::Corrupt)));
+
+        // Glyphs without a character: a few are bullets, more are text.
+        let cmap = "/CIDInit /ProcSet findresource begin 12 dict begin begincmap \
+            1 begincodespacerange <00> <FF> endcodespacerange \
+            1 beginbfchar <41> <0041> endbfchar endcmap end end";
+        let glyphs = |string: &str| {
+            let content = format!("BT /F1 9 Tf {string} Tj ET");
+            let mut doc = Document::load_mem(&pdf(&content, "")).unwrap();
+            let map = doc.add_object(Stream::new(dictionary! {}, cmap.into()));
+            for o in doc.objects.values_mut() {
+                if let Ok(font) = o.as_dict_mut() {
+                    if font.has(b"BaseFont") {
+                        font.set("ToUnicode", map);
+                        font.remove(b"Encoding");
+                    }
+                }
+            }
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).unwrap();
+            read(&bytes)
+        };
+        assert_eq!(glyphs("<41>").incomplete, None);
+        assert_eq!(glyphs("<8E8E8E8E8E8E8E41>").incomplete, None);
+        assert_eq!(
+            glyphs("<418182838485868788898A8B8C8D8E>").incomplete,
+            Some(Reason::Unsupported)
+        );
+
+        let mut doc = Document::load_mem(&pdf("BT /F1 12 Tf (abc) Tj ET", "")).unwrap();
+        let file = doc.add_object(Stream::new(
+            dictionary! { "Type" => "EmbeddedFile" },
+            b"4111 1111 1111 1111".to_vec(),
+        ));
+        doc.add_object(dictionary! { "Type" => "Filespec", "EF" => dictionary! { "F" => file } });
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        assert_eq!(read(&bytes).incomplete, Some(Reason::Unsupported));
     }
 
     #[test]

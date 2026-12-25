@@ -128,8 +128,37 @@ enum WatchCmd {
     List,
 }
 
+/// For the process that reads a file for the content rules.
+fn limit_memory() -> std::io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let max = deelpe_core::extract::apart::MEMORY as libc::rlim_t;
+        let limit = libc::rlimit {
+            rlim_cur: max,
+            rlim_max: max,
+        };
+        // DATA and not AS: glibc reserves address space it never uses. And
+        // no core dump, it would hold the file.
+        let failed = unsafe {
+            libc::setrlimit(libc::RLIMIT_DATA, &limit) != 0
+                || libc::prctl(libc::PR_SET_DUMPABLE, 0) != 0
+        };
+        if failed {
+            return Err(std::io::Error::last_os_error());
+        }
+        // Short of memory all the same, this one goes and not the service.
+        let _ = std::fs::write("/proc/self/oom_score_adj", "1000");
+    }
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    deelpe_core::extract::apart::serve_if_asked(limit_memory);
+    run()
+}
+
 #[tokio::main]
-async fn main() -> Result<()> {
+async fn run() -> Result<()> {
     let cli = Cli::parse();
     // Only the service writes the file: a CLI call as a normal user would
     // not get at `/var/lib/deelpe` anyway, and its noise does not belong in

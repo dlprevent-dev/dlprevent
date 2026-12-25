@@ -214,8 +214,33 @@ enum RightsCmd {
     },
 }
 
+/// For the process that reads a file for the content rules.
+#[cfg(windows)]
+fn limit_memory() -> std::io::Result<()> {
+    use windows::Win32::System::JobObjects::*;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    // The second one: no crash report, it would hold parts of the file.
+    limits.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_DIE_ON_UNHANDLED_EXCEPTION;
+    limits.ProcessMemoryLimit = deelpe_core::extract::apart::MEMORY;
+    unsafe {
+        let job = CreateJobObjectW(None, None)?;
+        SetInformationJobObject(
+            job,
+            JobObjectExtendedLimitInformation,
+            (&raw const limits).cast(),
+            size_of_val(&limits) as u32,
+        )?;
+        // The handle stays open on purpose, as long as the process lives.
+        AssignProcessToJobObject(job, GetCurrentProcess())?;
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 fn main() -> anyhow::Result<()> {
+    deelpe_core::extract::apart::serve_if_asked(limit_memory);
     // If the service manager starts the process, there is no console and the
     // sequence is a different one: the dispatcher first, then the loop.
     if matches!(std::env::args().nth(1).as_deref(), Some("service"))

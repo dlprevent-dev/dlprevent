@@ -10,7 +10,7 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
@@ -22,6 +22,7 @@ use crate::content::{ContentFinding, ContentRule, Egress, Matcher};
 
 pub use crate::content::Unscannable as Reason;
 
+pub mod apart;
 mod pdf;
 
 #[derive(Debug, Clone)]
@@ -67,13 +68,31 @@ pub fn extract(path: &Path, limits: &Limits) -> Extracted {
 }
 
 /// For a file the caller had to open itself, with somebody else's rights.
-pub fn from_file(file: File, limits: &Limits) -> Extracted {
+pub fn from_file(mut file: File, limits: &Limits) -> Extracted {
+    // Not a pipe: it would wait for a writer.
+    let regular = file.metadata().is_ok_and(|m| m.is_file());
+    if apart::on() && regular && head(&mut file).is_ok_and(|h| is_zip(&h) || is_pdf(&h)) {
+        return apart::read(file, limits);
+    }
+    match file.metadata() {
+        Ok(m) if m.is_file() => from_reader(file, m.len(), limits),
+        Ok(_) => Extracted::nothing(Reason::Unsupported),
+        Err(_) => Extracted::nothing(Reason::Io),
+    }
+}
+
+fn from_bytes(bytes: Vec<u8>, limits: &Limits) -> Extracted {
+    let len = bytes.len() as u64;
+    from_reader(Cursor::new(bytes), len, limits)
+}
+
+fn from_reader(file: impl Read + Seek, len: u64, limits: &Limits) -> Extracted {
     let mut out = Out {
         text: String::new(),
         max: limits.text,
         deadline: Instant::now() + limits.budget,
     };
-    let incomplete = read(file, limits, &mut out).err();
+    let incomplete = read(file, len, limits, &mut out).err();
     Extracted {
         text: out.text,
         incomplete,
@@ -175,36 +194,47 @@ impl Out {
     }
 }
 
+/// The first bytes; the file is back at its start afterwards.
+fn head(file: &mut (impl Read + Seek)) -> io::Result<Vec<u8>> {
+    let mut head = Vec::new();
+    file.by_ref().take(8192).read_to_end(&mut head)?;
+    file.seek(SeekFrom::Start(0))?;
+    Ok(head)
+}
+
+fn is_zip(head: &[u8]) -> bool {
+    head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06")
+}
+
+/// Readers accept a PDF that starts a little later; so does a check that is
+/// not to be fooled by one byte in front.
+fn is_pdf(head: &[u8]) -> bool {
+    head[..head.len().min(1024)]
+        .windows(5)
+        .any(|w| w == b"%PDF-")
+}
+
 /// By content only. The extension is what the user can change.
-fn read(mut file: File, limits: &Limits, out: &mut Out) -> Result<(), Reason> {
-    let meta = file.metadata().map_err(|_| Reason::Io)?;
-    if !meta.is_file() {
-        return Err(Reason::Unsupported);
-    }
-    if meta.len() > limits.file {
+fn read(
+    mut file: impl Read + Seek,
+    len: u64,
+    limits: &Limits,
+    out: &mut Out,
+) -> Result<(), Reason> {
+    if len > limits.file {
         return Err(Reason::TooBig);
     }
-    let mut head = Vec::new();
-    file.by_ref()
-        .take(8192)
-        .read_to_end(&mut head)
-        .map_err(|_| Reason::Io)?;
-    file.seek(SeekFrom::Start(0)).map_err(|_| Reason::Io)?;
-
-    if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
-        return office(file, limits, out);
+    let head = head(&mut file).map_err(|_| Reason::Io)?;
+    if is_zip(&head) {
+        let unpacked = Cell::new(limits.unpacked);
+        return office(BufReader::new(file), limits, &unpacked, 0, out);
     }
     if head.starts_with(b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1") {
         return Err(compound(file, limits));
     }
-    // Readers accept a PDF that starts a little later; so does a check that is
-    // not to be fooled by one byte in front.
-    if head[..head.len().min(1024)]
-        .windows(5)
-        .any(|w| w == b"%PDF-")
-    {
+    if is_pdf(&head) {
         let mut bytes = Vec::new();
-        (&file)
+        file.by_ref()
             .take(limits.file)
             .read_to_end(&mut bytes)
             .map_err(|_| Reason::Io)?;
@@ -224,7 +254,7 @@ fn read(mut file: File, limits: &Limits, out: &mut Out) -> Result<(), Reason> {
 }
 
 /// UTF-8, UTF-16 with BOM, otherwise Windows-1252.
-fn plain(file: File, out: &mut Out) -> Result<(), Reason> {
+fn plain(file: impl Read, out: &mut Out) -> Result<(), Reason> {
     let mut bytes = Vec::new();
     // One more than fits, so that `push` notices.
     let max = out.max as u64 * 2 + 4;
@@ -266,7 +296,7 @@ fn windows_1252(b: u8) -> char {
 
 /// The container of old Office files, and of new ones with a password: those
 /// have a stream called `EncryptedPackage`.
-fn compound(file: File, limits: &Limits) -> Reason {
+fn compound(file: impl Read, limits: &Limits) -> Reason {
     let name: Vec<u8> = "EncryptedPackage"
         .encode_utf16()
         .flat_map(u16::to_le_bytes)
@@ -279,12 +309,20 @@ fn compound(file: File, limits: &Limits) -> Reason {
     }
 }
 
-fn office(file: File, limits: &Limits, out: &mut Out) -> Result<(), Reason> {
-    let mut zip = zip::ZipArchive::new(BufReader::new(file)).map_err(zip_reason)?;
+/// Documents in documents in documents.
+const MAX_EMBEDDED: usize = 3;
+
+fn office(
+    file: impl Read + Seek,
+    limits: &Limits,
+    unpacked: &Cell<u64>,
+    embedded: usize,
+    out: &mut Out,
+) -> Result<(), Reason> {
+    let mut zip = zip::ZipArchive::new(file).map_err(zip_reason)?;
     if zip.len() > limits.entries {
         return Err(Reason::TooBig);
     }
-    let unpacked = Cell::new(limits.unpacked);
     let mut parts = 0;
     let mut problem = None;
     for i in 0..zip.len() {
@@ -294,24 +332,39 @@ fn office(file: File, limits: &Limits, out: &mut Out) -> Result<(), Reason> {
         };
         // Every part and not only `document.xml`: Office itself also writes
         // `document2.xml`, and headers, notes, comments, diagrams have text.
-        if !name.ends_with(".xml") || !["word/", "xl/", "ppt/"].iter().any(|d| name.starts_with(d))
-        {
+        // Where a part lies and what it is called is up to whoever writes the
+        // file; what is neither text nor known to hold none was not read.
+        if holds_no_text(&name) {
             continue;
         }
-        parts += 1;
+        let xml = name.ends_with(".xml");
+        if xml && ["word/", "xl/", "ppt/"].iter().any(|d| name.starts_with(d)) {
+            parts += 1;
+        }
         let read = zip.by_index(i).map_err(zip_reason).and_then(|entry| {
             let element = Cell::new(0);
-            part(
-                Guarded {
-                    inner: entry,
-                    unpacked: &unpacked,
-                    element: &element,
-                    out_of: out.max,
-                    deadline: out.deadline,
-                },
-                &element,
-                out,
-            )
+            let mut entry = Guarded {
+                inner: entry,
+                unpacked,
+                element: &element,
+                out_of: out.max,
+                deadline: out.deadline,
+            };
+            if xml {
+                return part(entry, &element, out);
+            }
+            // The table behind a chart is a workbook of its own.
+            let mut bytes = Vec::new();
+            entry
+                .by_ref()
+                .take(4)
+                .read_to_end(&mut bytes)
+                .map_err(|e| read_reason(&e))?;
+            if !is_zip(&bytes) || embedded >= MAX_EMBEDDED {
+                return Err(Reason::Unsupported);
+            }
+            entry.read_to_end(&mut bytes).map_err(|e| read_reason(&e))?;
+            office(Cursor::new(bytes), limits, unpacked, embedded + 1, out)
         });
         match read {
             Ok(()) => {}
@@ -328,6 +381,30 @@ fn office(file: File, limits: &Limits, out: &mut Out) -> Result<(), Reason> {
         None if parts == 0 => Err(Reason::Unsupported),
         None => Ok(()),
     }
+}
+
+/// Pictures, fonts, settings and what describes the file; `name` in lower
+/// case. A macro is a program, not a text.
+fn holds_no_text(name: &str) -> bool {
+    const KINDS: [&str; 28] = [
+        "/", ".rels", ".vml", ".png", ".jpg", ".jpeg", ".jfif", ".gif", ".bmp", ".tif", ".tiff",
+        ".emf", ".wmf", ".emz", ".wmz", ".svg", ".wdp", ".webp", ".ico", ".odttf", ".ttf",
+        ".fntdata", ".wav", ".mp3", ".mp4", ".m4a", ".m4v", ".mov",
+    ];
+    const SETTINGS: [&str; 5] = [
+        "vbaproject",
+        "printersettings",
+        "customproperty",
+        "activex",
+        "vbaprojectsignature",
+    ];
+    let file = name.rsplit('/').next().unwrap_or(name);
+    name == "[content_types].xml"
+        || ["docprops/", "customxml/", "docmetadata/", "_xmlsignatures/"]
+            .iter()
+            .any(|d| name.starts_with(d))
+        || KINDS.iter().any(|k| name.ends_with(k))
+        || file.ends_with(".bin") && SETTINGS.iter().any(|s| file.starts_with(s))
 }
 
 fn zip_reason(e: ZipError) -> Reason {
@@ -363,10 +440,32 @@ impl<R: Read> Read for Guarded<'_, R> {
     }
 }
 
+/// Elements in elements. Word gets to a few dozen.
+const MAX_DEPTH: usize = 1000;
+
+/// What [`Guarded`] stopped for, if it did.
+fn read_reason(e: &io::Error) -> Reason {
+    let own = e.get_ref().and_then(|e| e.downcast_ref::<Reason>());
+    own.copied().unwrap_or(Reason::Corrupt)
+}
+
+/// UTF-16 has zeros. The parser takes it for ASCII and finds nothing in it.
+struct NoZeros<R>(R);
+
+impl<R: Read> Read for NoZeros<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.0.read(buf)?;
+        if buf[..n].contains(&0) {
+            return Err(io::Error::other(Reason::Unsupported));
+        }
+        Ok(n)
+    }
+}
+
 /// The text of one XML part. Goes by local names, which do not collide
 /// between Word, Excel and PowerPoint where it matters.
 fn part(entry: Guarded<impl Read>, element: &Cell<usize>, out: &mut Out) -> Result<(), Reason> {
-    let mut xml = quick_xml::Reader::from_reader(BufReader::new(entry));
+    let mut xml = quick_xml::Reader::from_reader(BufReader::new(NoZeros(entry)));
     let mut buf = Vec::new();
     let mut wanted = false;
     // A cell whose value is an index into the shared strings.
@@ -374,20 +473,29 @@ fn part(entry: Guarded<impl Read>, element: &Cell<usize>, out: &mut Out) -> Resu
     // The same text box again, for old versions.
     let mut fallback = 0usize;
     let mut value = String::new();
+    // What tracked changes removed, and field codes. On a line of its own:
+    // between the runs it would tear a number apart that stands there whole.
+    let mut aside = String::new();
+    let mut depth = 0usize;
     loop {
+        if value.len() + aside.len() > out.max {
+            out.push(&aside)?;
+            out.push(&value)?;
+            return Err(Reason::TooBig);
+        }
         buf.clear();
         element.set(0);
         let event = match xml.read_event_into(&mut buf) {
             Ok(e) => e,
-            Err(quick_xml::Error::Io(e)) => {
-                return Err(e
-                    .get_ref()
-                    .and_then(|e| e.downcast_ref::<Reason>())
-                    .copied()
-                    .unwrap_or(Reason::Corrupt))
-            }
+            Err(quick_xml::Error::Io(e)) => return Err(read_reason(&e)),
             Err(_) => return Err(Reason::Corrupt),
         };
+        match event {
+            Event::Start(_) if depth >= MAX_DEPTH => return Err(Reason::TooBig),
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
         match event {
             Event::Start(e) => match e.local_name().as_ref() {
                 "t" | "delText" | "instrText" | "text" => wanted = fallback == 0,
@@ -410,20 +518,37 @@ fn part(entry: Guarded<impl Read>, element: &Cell<usize>, out: &mut Out) -> Resu
                 }
             },
             Event::End(e) => match e.local_name().as_ref() {
-                "t" | "delText" | "instrText" | "text" => {
+                "t" | "text" => {
                     wanted = false;
                     out.push(&std::mem::take(&mut value))?;
+                }
+                "delText" | "instrText" => {
+                    wanted = false;
+                    aside.push_str(&std::mem::take(&mut value));
                 }
                 "v" => {
                     wanted = false;
                     out.push(&number(std::mem::take(&mut value)))?;
                     out.separate()?;
                 }
-                "p" | "si" | "c" | "tc" | "comment" => out.separate()?,
+                "p" | "si" | "c" | "tc" | "comment" => {
+                    out.separate()?;
+                    out.push(&std::mem::take(&mut aside))?;
+                    out.separate()?;
+                }
                 "Fallback" => fallback = fallback.saturating_sub(1),
                 _ => {}
             },
-            Event::Eof => return Ok(()),
+            Event::Eof => {
+                out.separate()?;
+                out.push(&aside)?;
+                // Cut off: Office would complain as well.
+                return if depth == 0 {
+                    Ok(())
+                } else {
+                    Err(Reason::Corrupt)
+                };
+            }
             _ => {}
         }
     }
@@ -470,10 +595,15 @@ pub(crate) mod tests {
     }
 
     fn archive(parts: &[(&str, &str)]) -> Vec<u8> {
+        let parts: Vec<_> = parts.iter().map(|(n, x)| (*n, x.as_bytes())).collect();
+        archive_of(&parts)
+    }
+
+    fn archive_of(parts: &[(&str, &[u8])]) -> Vec<u8> {
         let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
         for (name, xml) in parts {
             zip.start_file(*name, SimpleFileOptions::default()).unwrap();
-            zip.write_all(xml.as_bytes()).unwrap();
+            zip.write_all(xml).unwrap();
         }
         zip.finish().unwrap().into_inner()
     }
@@ -564,6 +694,60 @@ pub(crate) mod tests {
             "<p:sld><a:p><a:r><a:t>35202-1234567-1</a:t></a:r></a:p></p:sld>",
         )]));
         assert_eq!(hits(Builtin::Cnic, &text), 1);
+    }
+
+    /// Each of these used to come back as read completely, without the part.
+    #[test]
+    fn a_part_that_was_not_read_is_said_to_be_missing() {
+        let doc = ("word/document.xml", &b"<w:p><w:t>abc</w:t></w:p>"[..]);
+        let with = |name, bytes| Fixture::new(&archive_of(&[doc, (name, bytes)])).read();
+        let utf16: Vec<u8> = "<w:t>4111111111111111</w:t>"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        for (name, bytes) in [
+            ("xl/worksheets/sheet1.bin", &b"\x83\x01"[..]),
+            ("xl/sharedStrings.bin", b"\x9f\x01"),
+            ("word/embeddings/oleObject1.bin", b"\xD0\xCF\x11\xE0"),
+            ("word/afchunk.mht", b"MIME-Version: 1.0"),
+            ("word/document2.xml", &utf16),
+        ] {
+            let e = with(name, bytes);
+            assert_eq!(e.incomplete, Some(Reason::Unsupported), "{name}");
+            assert_eq!(e.text, "abc\n", "the rest is read");
+        }
+        for name in [
+            "word/media/image1.png",
+            "xl/printerSettings/printerSettings1.bin",
+            "word/vbaProject.bin",
+            "customXml/item1.xml",
+            "_rels/.rels",
+        ] {
+            assert_eq!(with(name, b"\0\x01").incomplete, None, "{name}");
+        }
+        // Behind a chart there is a workbook. It is read as well.
+        let book = archive(&[(
+            "xl/worksheets/sheet1.xml",
+            "<row><c><v>4222222222222</v></c></row>",
+        )]);
+        let e = with("word/embeddings/Microsoft_Excel_Sheet1.xlsx", &book);
+        assert_eq!((&*e.text, e.incomplete), ("abc\n4222222222222\n", None));
+        // Cut off, and elements without end.
+        let cut = archive(&[("word/document.xml", "<w:p><w:t>abc</w:t>")]);
+        assert_eq!(Fixture::new(&cut).read().incomplete, Some(Reason::Corrupt));
+        let deep = archive(&[("word/document.xml", &"<a>".repeat(5000))]);
+        assert_eq!(Fixture::new(&deep).read().incomplete, Some(Reason::TooBig));
+    }
+
+    #[test]
+    fn what_tracked_changes_removed_does_not_tear_a_number_apart() {
+        let text = complete(&archive(&[(
+            "word/document.xml",
+            "<w:p><w:r><w:t>35202-12</w:t></w:r><w:del><w:r><w:delText>99</w:delText></w:r></w:del>\
+             <w:r><w:t>34567-1</w:t></w:r></w:p>\
+             <w:p><w:del><w:r><w:delText>42101-7654321-3</w:delText></w:r></w:del></w:p>",
+        )]));
+        assert_eq!(text, "35202-1234567-1\n99\n42101-7654321-3\n");
     }
 
     #[test]
