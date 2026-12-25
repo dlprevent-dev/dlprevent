@@ -80,20 +80,40 @@ impl User {
     }
 }
 
-/// Open `path` with the rights of the account process `pid` runs under.
+/// Open `path` with the rights of `user`.
 ///
 /// Never with our own: any program may ask at the browser's pipe, and
 /// LocalSystem would open every file on the machine for it (the verdict would
 /// tell what is inside) and send the machine's credentials to every server
 /// named in a share path. It also has none of the user's drive letters.
-#[cfg(windows)]
-pub fn open_as(pid: u32, path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    User::of(pid)?.lend(|| std::fs::File::open(path))
+#[cfg(any(windows, test))]
+pub fn open_as(user: Option<&User>, path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    user.ok_or(std::io::ErrorKind::PermissionDenied)?
+        .lend(|| std::fs::File::open(path))
 }
 
+/// The tests of the browser part run everywhere, and there as themselves.
 #[cfg(all(test, not(windows)))]
-pub fn open_as(_pid: u32, path: &std::path::Path) -> std::io::Result<std::fs::File> {
-    std::fs::File::open(path)
+pub struct User;
+
+#[cfg(all(test, not(windows)))]
+impl User {
+    pub fn lend<T>(&self, f: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
+        f()
+    }
+}
+
+/// The SID process `pid` runs under, without asking for the name.
+#[cfg(windows)]
+pub fn sid(pid: u32) -> Option<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let sid = with_token_user(h, sid_string);
+    unsafe {
+        let _ = CloseHandle(h);
+    }
+    sid
 }
 
 /// Hand the SID of `process`'s token to `f`. The SID lives in a buffer

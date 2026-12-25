@@ -273,9 +273,7 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
         let (policy, rules) = (policy.connector(), policy.browser.clone());
         let blocked_tx = blocked_tx.clone();
         tokio::spawn(async move {
-            if let Err(e) = crate::browser::serve(name, policy, rules, blocked_tx).await {
-                warn!("content analysis connector for pipe '{name}' stopped: {e:#}");
-            }
+            crate::browser::serve(name, policy, rules, blocked_tx).await;
         });
     }
     drop(blocked_tx);
@@ -534,7 +532,10 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
         // throws away the oldest in the process: then the front half of the
         // list is no longer the sent one, and truncating by count would have
         // discarded unsent alerts.
-        let sent: std::collections::HashSet<u64> = report.alerts.iter().map(|a| a.id).collect();
+        // And in which version: one that goes on meanwhile stays, or the
+        // central would keep the old byte count.
+        let sent: std::collections::HashMap<u64, Option<String>> =
+            report.alerts.iter().map(|a| (a.id, wire(a))).collect();
         // Log lines, error counters, wait time and the renewal of the
         // certificate are the session's job; what stays here is what only
         // this agent knows.
@@ -587,7 +588,7 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
                     // can still find its pair.
                     let (gone, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut s.pending)
                         .into_iter()
-                        .partition(|a| sent.contains(&a.id));
+                        .partition(|a| sent.get(&a.id).is_some_and(|w| *w == wire(a)));
                     s.pending = stay;
                     for a in gone {
                         push_reported(&mut s, a);
@@ -664,16 +665,7 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
                 st.tally.failed(&e, Utc::now());
             }
         }
-        {
-            let s = state.lock().await;
-            st.pending_endpoint_alerts = s.pending.clone();
-            st.reported_endpoint_alerts = s.reported.clone();
-            st.next_alert_id = s.corr.next_id();
-            st.learner = Some(s.learner.clone());
-        }
-        if let Err(e) = st.save() {
-            warn!("saving state: {e:#}");
-        }
+        remember(&mut st, &*state.lock().await);
         // Only after the state is on disk: the new agent carries on at the
         // same read cursor, with the same backlog.
         if crate::update::restart_requested() {
@@ -695,6 +687,8 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
             if let Err(e) = session.send(&mut last).await {
                 warn!("the last report before the restart did not get through: {e:#}");
             }
+            #[cfg(windows)]
+            crate::browser::shut_pipes();
             return Ok(());
         }
         tokio::select! {
@@ -713,6 +707,10 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
                     // once the process is really gone. Whoever stops in an
                     // orderly way leaves nobody caged behind.
                     cages.lock().await.release_all();
+                    // What came in since the last report.
+                    remember(&mut st, &*state.lock().await);
+                    #[cfg(windows)]
+                    crate::browser::shut_pipes();
                     info!("stop signal, endpoint agent shuts down");
                     return Ok(());
                 }
@@ -735,6 +733,23 @@ fn fresh_touches(s: &mut State) -> Vec<(u32, Vec<String>)> {
         }
     }
     out
+}
+
+/// An alert the way it goes out, to tell whether it has changed since.
+fn wire(a: &deelpe_core::correlate::Alert) -> Option<String> {
+    serde_json::to_string(a).ok()
+}
+
+/// Carry what only lives in memory over into the state on disk.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn remember(st: &mut AgentState, s: &State) {
+    st.pending_endpoint_alerts = s.pending.clone();
+    st.reported_endpoint_alerts = s.reported.clone();
+    st.next_alert_id = s.corr.next_id();
+    st.learner = Some(s.learner.clone());
+    if let Err(e) = st.save() {
+        warn!("saving state: {e:#}");
+    }
 }
 
 /// Keep a reported alert so that a learn command can still find it. The

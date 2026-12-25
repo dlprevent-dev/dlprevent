@@ -44,6 +44,9 @@ mod rights;
 mod service;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod shares;
+/// Places for content checks, per account.
+#[cfg(any(windows, test))]
+mod slots;
 /// The network cage: whoever has read from a strict folder reaches nothing
 /// but its allowlist any more (ADR 0002).
 mod wfp;
