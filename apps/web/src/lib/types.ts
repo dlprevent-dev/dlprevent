@@ -3,7 +3,7 @@ export type Role = 'admin' | 'viewer';
  *  account has none — until then the server only allows the account page. */
 export interface User { id: string; name: string; role: Role; second_factor_required: boolean ; timezone?: string }
 export interface Alert {
-  id: number; kind: 'endpoint' | 'access'; agent_id: string | null; source_id: string | null; origin_name: string;
+  id: number; kind: 'endpoint' | 'access' | 'tamper'; agent_id: string | null; source_id: string | null; origin_name: string;
   external_id: string; at: string; last_at: string | null; user_key: string | null; user_display: string | null;
   rule_id: string | null; path: string | null; process: string | null; files: string[]; file_count: number; bytes: number;
   remote: string | null; verdict: string; reason: string | null; detail: unknown; first_reason: string | null; first_detail: unknown; acknowledged_at: string | null;
@@ -55,8 +55,12 @@ export interface Agent {
   learn_confirm_requested: string | null;
   /** Reset to its image every night; enrolls again on every boot as the same agent. */
   non_persistent?: boolean;
+  /** Released from tamper protection from..until; in the past once it is over. */
+  maintenance_from?: string | null; maintenance_until?: string | null;
+  /** How the agent said goodbye, `null` while it reports. */
+  signed_off?: 'shutdown' | 'stopped' | null;
 }
-export interface AgentStatus { /** Where the agent applies content rules; missing on older agents, which ignore them. */ content_rules?: ContentRule['applies_to']; version: string; /** First twelve hex digits of the SHA-256 of the agent file; empty on older agents. */ build?: string; hostname: string; /** Fully qualified name, if the device carries one; empty on older agents and outside a domain. */ fqdn?: string; started_at: string; sensors: { name: string; ok: boolean; error?: string }[]; watched: string[]; learn_phase: string; shares?: ShareInfo[]; addrs?: string[]; /** `amd64`/`arm64`; empty on agents older than 0.1.4. */ arch?: string; /** End of the learning phase, the start of review; absent on file servers and older agents. */ learn_until?: string }
+export interface AgentStatus { /** Tamper protection as the device has it; missing when it is off or the agent is older. */ protection?: 'locked' | 'open' | 'failed'; /** Where the agent applies content rules; missing on older agents, which ignore them. */ content_rules?: ContentRule['applies_to']; version: string; /** First twelve hex digits of the SHA-256 of the agent file; empty on older agents. */ build?: string; hostname: string; /** Fully qualified name, if the device carries one; empty on older agents and outside a domain. */ fqdn?: string; started_at: string; sensors: { name: string; ok: boolean; error?: string }[]; watched: string[]; learn_phase: string; shares?: ShareInfo[]; addrs?: string[]; /** `amd64`/`arm64`; empty on agents older than 0.1.4. */ arch?: string; /** End of the learning phase, the start of review; absent on file servers and older agents. */ learn_until?: string }
 /** One row from an agent's local log. */
 export interface LogRow { id: number; at: string; level: string; target: string; msg: string }
 /** Syslog is unauthenticated: a source raises alerts only once an

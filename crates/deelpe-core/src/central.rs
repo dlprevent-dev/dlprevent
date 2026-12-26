@@ -22,6 +22,13 @@ pub const API_VERSION: u32 = 1;
 /// without a signing key.
 pub const RELEASE_HEADER: &str = "x-deelpe-release";
 
+/// How the central server answers a revoked agent. An agent under tamper
+/// protection lets go when it reads this, so the wording is part of the
+/// protocol.
+pub const REVOKED: &str = "agent revoked";
+/// The same for an agent that was revoked and then deleted.
+pub const UNKNOWN_CERT: &str = "unknown certificate";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AgentKind {
@@ -203,6 +210,74 @@ pub struct AgentStatus {
     /// older agent, which ignores them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content_rules: Option<Vec<crate::content::Egress>>,
+    /// Tamper protection as this device has it right now; filled in by the
+    /// session (`protect::attach`). `None`: not switched on, or an agent that
+    /// knows nothing of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<ProtectionState>,
+}
+
+/// Where the tamper protection stands on a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProtectionState {
+    Locked,
+    /// Released for maintenance, from the dashboard or with the code.
+    Open,
+    /// Switched on, but the device could not put (all of) it in place.
+    Failed,
+}
+
+/// The central server's word on tamper protection: `None` in the answer
+/// means "not protected". See [`crate::protect`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Protection {
+    /// SHA-256 of this device's one-time code, see
+    /// [`crate::protect::code_hash`]. The code itself never goes to the
+    /// device; at 80 random bits its hash gives nothing away.
+    pub code_sha256: String,
+    /// Until when an administrator released the device.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintenance_until: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TamperKind {
+    /// The machine goes down or restarts. Not tampering: it tells the
+    /// central server why the device falls silent.
+    Shutdown,
+    /// The service was stopped while the machine keeps running.
+    Stopped,
+    /// The previous run ended without a word on a machine that stayed up:
+    /// killed, or crashed.
+    Killed,
+    /// Somebody asked to stop or remove the agent and was refused.
+    Refused,
+    /// A release with a code that is not this device's.
+    WrongCode,
+    /// Released on the device with the right code.
+    Unlocked,
+    /// Something the protection consists of was taken away.
+    Changed,
+    /// From a newer agent.
+    #[serde(other)]
+    Other,
+}
+
+/// Something that happened to the agent itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TamperEvent {
+    /// Unique on the device; a repeated report does not count twice.
+    pub id: String,
+    pub at: DateTime<Utc>,
+    pub kind: TamperKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// The code the device was released with. The central server checks it
+    /// itself: "it was released" is not something a device may claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
 
 /// What `dlprevent-guard` writes into its `status.json`: the profile in force
@@ -384,6 +459,10 @@ pub struct Report {
     /// the latest one and hands it back at the next enrollment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roaming: Option<serde_json::Value>,
+    /// What happened to the agent itself since the last accepted report.
+    /// Filled in by the session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tamper: Vec<TamperEvent>,
 }
 
 impl Default for Report {
@@ -399,6 +478,7 @@ impl Default for Report {
             learn_done: Vec::new(),
             log: Vec::new(),
             roaming: None,
+            tamper: Vec::new(),
         }
     }
 }
@@ -528,6 +608,11 @@ pub struct AgentConfig {
         deserialize_with = "crate::content::known_rules"
     )]
     pub content_rules: Vec<crate::content::ContentRule>,
+    /// Tamper protection. In every answer while it is switched on, so not
+    /// tied to the generation; `None` (also from an older central server)
+    /// switches it off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protection: Option<Protection>,
 }
 
 /// What is to happen with the pair of an alert. Corresponds to the socket

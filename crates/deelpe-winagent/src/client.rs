@@ -503,6 +503,8 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
                     learn_until: s.learner.status(Utc::now()).until,
                     guard: None,
                     content_rules: Some(vec![Egress::Browser, Egress::Copy]),
+                    // The session fills it in.
+                    protection: None,
                 },
                 s.pending.clone(),
                 configured,
@@ -712,6 +714,7 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
                     #[cfg(windows)]
                     crate::browser::shut_pipes();
                     info!("stop signal, endpoint agent shuts down");
+                    session.goodbye(st.generation).await;
                     return Ok(());
                 }
             }

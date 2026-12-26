@@ -68,10 +68,10 @@ pub(super) async fn overview(State(st): State<Shared>, user: User) -> R<Overview
 
 // ---------- Alerts ----------
 
-/// Dashboard alarms are forbidden destinations, limit overruns and
-/// deviations. Other verdicts stay stored as notices and can be retrieved
+/// Dashboard alarms are forbidden destinations, limit overruns,
+/// deviations and tampering with an agent. Other verdicts stay stored as notices and can be retrieved
 /// separately.
-pub(super) const IS_ALERT: &str = "verdict IN ('denied', 'hard_limit', 'deviation')";
+pub(super) const IS_ALERT: &str = "verdict IN ('denied', 'hard_limit', 'deviation', 'tamper')";
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -143,7 +143,7 @@ const ALERT_HAYSTACK: &str = "lower(id::text || ' ' || coalesce(user_display,'')
 
 /// Verdicts by weight instead of alphabetically: „denied“ and „emergency
 /// brake“ belong at the front, not between „known“ and „new“.
-const VERDICT_RANK: &str = "array_position(ARRAY['denied','hard_limit','deviation','flagged','new','no_profile','known','learning'], verdict)";
+const VERDICT_RANK: &str = "array_position(ARRAY['tamper','denied','hard_limit','deviation','flagged','new','no_profile','known','learning'], verdict)";
 
 /// Sort columns are a fixed list: the name from the request never lands in
 /// the SQL, only the expression stored here. Without a NULLS clause, so that

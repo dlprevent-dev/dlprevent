@@ -34,6 +34,7 @@ pub(crate) mod guard;
 mod investigate;
 mod keys;
 mod notify;
+mod protection;
 pub(crate) mod quarantine;
 mod release;
 mod reputation;
@@ -136,6 +137,18 @@ pub fn router(state: Shared, extra: Router<Shared>) -> Router {
         .route(
             "/api/rollout",
             get(rollout::rollout).put(rollout::put_rollout),
+        )
+        .route(
+            "/api/protection",
+            get(protection::protection).put(protection::put_protection),
+        )
+        .route(
+            "/api/agents/{id}/maintenance",
+            post(protection::start_maintenance).delete(protection::end_maintenance),
+        )
+        .route(
+            "/api/agents/{id}/release-code",
+            post(protection::release_code),
         )
         .route("/api/rollout/pause", post(rollout::pause_rollout))
         .route("/api/rollout/resume", post(rollout::resume_rollout))

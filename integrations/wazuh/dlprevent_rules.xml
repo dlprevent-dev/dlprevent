@@ -37,6 +37,14 @@
     <group>dlprevent_alarm,</group>
   </rule>
 
+  <rule id="100505" level="12">
+    <if_sid>100500</if_sid>
+    <field name="dlprevent.alert.verdict">^tamper$</field>
+    <description>DLPrevent: tampering with the agent on $(dlprevent.alert.origin): $(dlprevent.alert.reason)</description>
+    <mitre><id>T1562.001</id></mitre>
+    <group>dlprevent_alarm,</group>
+  </rule>
+
   <!-- Before 100501/100503 in effect: a child of each, so it wins. -->
   <rule id="100504" level="12">
     <if_sid>100500,100501,100503</if_sid>
@@ -85,7 +93,7 @@
 
   <rule id="100533" level="10">
     <if_sid>100530</if_sid>
-    <field name="dlprevent.audit.action" type="pcre2">^(agent_revoke|agent_delete|rule_delete|source_delete|guard_profile_delete|connector_update|connector_delete|siem_update)$</field>
+    <field name="dlprevent.audit.action" type="pcre2">^(agent_revoke|agent_delete|rule_delete|source_delete|guard_profile_delete|connector_update|connector_delete|siem_update|tamper_protection|agent_maintenance|agent_release_code)$</field>
     <description>DLPrevent: protection or reporting changed: $(dlprevent.audit.action) by $(dlprevent.audit.user)</description>
     <mitre><id>T1562.001</id></mitre>
   </rule>

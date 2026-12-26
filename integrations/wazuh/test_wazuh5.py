@@ -15,7 +15,7 @@ spec = importlib.util.spec_from_file_location("i", pathlib.Path(__file__).with_n
 inst = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(inst)
 RULE = {k: r["metadata"]["title"] for k, r in zip(
-    ("notice", "deviation", "hard_limit", "denied", "guard", "feed", "audit", "login", "protection", "account"),
+    ("notice", "deviation", "hard_limit", "denied", "tamper", "guard", "feed", "audit", "login", "protection", "account"),
     inst.CONTENT["rules"])}
 
 
@@ -40,10 +40,11 @@ CASES = [
     (alert("denied", remote="203.0.113.9"), "denied", {"destination.ip": "203.0.113.9"}),
     (alert("denied", remote="https://drive.example/up?x=1:2"), "denied", {"destination.address": "https://drive.example/up?x=1:2", "destination.ip": None}),
     (alert("denied", **NULLS), "denied", {"user.name": None, "event.action": "denied"}),
+    (alert("tamper"), "tamper", {"event.action": "tamper"}),
     (alert("denied", **GUARD), "guard", {}), (alert("flagged", **GUARD), "guard", {"message": GUARD["via"]}),
     ({"feed": {"error": "URLError: refused"}}, "feed", {}),
     (audit("alert_ack"), "audit", {}), (audit("rule_create"), "audit", {}), (audit("agent_revoke"), "protection", {}),
-    (audit("siem_update"), "protection", {}), (audit("user_create"), "account", {}), (audit("login_failed"), "login", {}),
+    (audit("siem_update"), "protection", {}), (audit("agent_maintenance"), "protection", {}), (audit("user_create"), "account", {}), (audit("login_failed"), "login", {}),
 ]
 
 

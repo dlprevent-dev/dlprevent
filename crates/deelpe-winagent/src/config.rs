@@ -99,10 +99,11 @@ impl CentralConfig {
     }
 
     pub fn save(&self) -> Result<()> {
-        write_private(
-            Path::new(CONFIG_PATH),
-            serde_json::to_string_pretty(self)?.as_bytes(),
-        )
+        let raw = serde_json::to_string_pretty(self)?;
+        // Tamper protection holds this file open against everybody else.
+        deelpe_core::protect::with_files_open(|| {
+            write_private(Path::new(CONFIG_PATH), raw.as_bytes())
+        })
     }
 }
 
@@ -424,7 +425,7 @@ pub fn fqdn() -> String {
 }
 
 /// Write atomically and set the DACL afterwards.
-fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+pub(crate) fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     use std::io::Write;
     std::fs::create_dir_all(DIR)?;
     let tmp: PathBuf = path.with_extension("tmp");
@@ -552,6 +553,7 @@ mod tests {
             edge_enrollment_token: None,
             guard: None,
             content_rules: Vec::new(),
+            protection: None,
         });
         let back: AgentState = serde_json::from_str(&serde_json::to_string(&st).unwrap()).unwrap();
         let c = back.central_config.expect("rules survive a restart");

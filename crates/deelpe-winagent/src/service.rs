@@ -12,14 +12,16 @@
 use crate::config;
 use anyhow::{bail, Context, Result};
 use std::ffi::OsString;
-use std::sync::mpsc;
+use std::sync::{mpsc, OnceLock};
 use std::time::Duration;
 use windows_service::service::{
     ServiceAccess, ServiceAction, ServiceActionType, ServiceControl, ServiceControlAccept,
     ServiceErrorControl, ServiceExitCode, ServiceFailureActions, ServiceFailureResetPeriod,
     ServiceInfo, ServiceStartType, ServiceState, ServiceStatus, ServiceType,
 };
-use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+use windows_service::service_control_handler::{
+    self, ServiceControlHandlerResult, ServiceStatusHandle,
+};
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
 pub const SERVICE_NAME: &str = "deelpe-winagent";
@@ -41,6 +43,38 @@ fn service_main(_args: Vec<OsString>) {
     }
 }
 
+static STATUS: OnceLock<ServiceStatusHandle> = OnceLock::new();
+
+fn status_of(state: ServiceState, accept: ServiceControlAccept) -> ServiceStatus {
+    ServiceStatus {
+        service_type: SERVICE_TYPE,
+        current_state: state,
+        controls_accepted: accept,
+        exit_code: ServiceExitCode::Win32(0),
+        checkpoint: 0,
+        wait_hint: Duration::default(),
+        process_id: None,
+    }
+}
+
+/// Running, and may it be stopped? Under tamper protection not: then the
+/// service manager itself turns every stop down. A shutdown always gets
+/// through.
+///
+/// Not by accepting the stop and refusing it in the handler, though that
+/// would show the attempt: Windows delivers a stop once per process and
+/// answers 1061 from then on, even after a release. And the
+/// `windows-service` crate frees the handler with the first one.
+pub(crate) fn accept_stop(yes: bool) -> Result<()> {
+    let Some(handle) = STATUS.get() else {
+        return Ok(());
+    };
+    let mut accept = ServiceControlAccept::SHUTDOWN;
+    accept.set(ServiceControlAccept::STOP, yes);
+    handle.set_service_status(status_of(ServiceState::Running, accept))?;
+    Ok(())
+}
+
 fn serve() -> Result<()> {
     // A service has no console: everything into the log file.
     config::init_file_logging();
@@ -49,6 +83,10 @@ fn serve() -> Result<()> {
     let handle = service_control_handler::register(SERVICE_NAME, move |control| match control {
         ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
         ServiceControl::Stop | ServiceControl::Shutdown => {
+            deelpe_core::session::STOPPED_BY_HAND.store(
+                matches!(control, ServiceControl::Stop),
+                std::sync::atomic::Ordering::Relaxed,
+            );
             let _ = tx.send(());
             ServiceControlHandlerResult::NoError
         }
@@ -56,21 +94,8 @@ fn serve() -> Result<()> {
     })
     .context("register control handler")?;
 
-    let running =
-        |state: ServiceState, accept: ServiceControlAccept, wait: Duration| ServiceStatus {
-            service_type: SERVICE_TYPE,
-            current_state: state,
-            controls_accepted: accept,
-            exit_code: ServiceExitCode::Win32(0),
-            checkpoint: 0,
-            wait_hint: wait,
-            process_id: None,
-        };
-    handle.set_service_status(running(
-        ServiceState::Running,
-        ServiceControlAccept::STOP | ServiceControlAccept::SHUTDOWN,
-        Duration::default(),
-    ))?;
+    let _ = STATUS.set(handle);
+    accept_stop(true)?;
 
     // Reapply the recovery action here, not only in `start`.
     //
@@ -88,6 +113,13 @@ fn serve() -> Result<()> {
         Ok(()) => {}
         Err(e) => tracing::warn!("recovery action not set ({e:#}); after replacing its program this service would stay down"),
     }
+
+    // Before the first report: after a reboot without a network the locks
+    // have to be up all the same.
+    deelpe_core::protect::start(
+        std::path::Path::new(config::DIR),
+        Box::new(crate::protect::Windows::default()),
+    );
 
     // Reapply the browser policy on every start, for the same reason as the
     // recovery action: `install` writes it once, but a dashboard update only
@@ -118,6 +150,7 @@ fn serve() -> Result<()> {
     });
 
     let result = rt.block_on(crate::run_role(stop_rx));
+    deelpe_core::protect::ended();
 
     // A swapped program signs off as a failure. That is not glossing
     // anything over: the service is no longer running, and it is supposed to
@@ -126,11 +159,7 @@ fn serve() -> Result<()> {
     // starts into the new program. A service that stops and starts itself
     // would need rights on itself that a dedicated service account precisely
     // does not have.
-    let mut stopped = running(
-        ServiceState::Stopped,
-        ServiceControlAccept::empty(),
-        Duration::default(),
-    );
+    let mut stopped = status_of(ServiceState::Stopped, ServiceControlAccept::empty());
     if crate::update::restart_requested() {
         stopped.exit_code = ServiceExitCode::ServiceSpecific(UPDATED_EXIT_CODE);
         tracing::info!("agent program was replaced; reporting a failure so the service manager starts it again");
@@ -177,28 +206,54 @@ const UPDATED_EXIT_CODE: u32 = 100;
 /// cannot swim free in between, and an agent that runs for ten minutes starts
 /// again at five seconds.
 fn set_recovery(svc: &windows_service::service::Service) -> Result<()> {
+    set_actions(svc, recovery_actions(false))
+}
+
+/// Under tamper protection there is no brake: killed again and again, the
+/// service comes back after five seconds every time (the manager repeats the
+/// last action). The normal list ends with `None`, and four kills in ten
+/// minutes would be the way to switch the agent off.
+pub(crate) fn keep_restarting(on: bool) -> Result<bool> {
+    let m = manager(ServiceManagerAccess::CONNECT)?;
+    let svc = m.open_service(
+        SERVICE_NAME,
+        ServiceAccess::QUERY_CONFIG | ServiceAccess::CHANGE_CONFIG | ServiceAccess::START,
+    )?;
+    let want = recovery_actions(on);
+    if svc.get_failure_actions()?.actions.as_ref() == Some(&want)
+        && svc.get_failure_actions_on_non_crash_failures()?
+    {
+        return Ok(false);
+    }
+    set_actions(&svc, want)?;
+    Ok(true)
+}
+
+fn recovery_actions(locked: bool) -> Vec<ServiceAction> {
+    let restart = |secs| ServiceAction {
+        action_type: ServiceActionType::Restart,
+        delay: Duration::from_secs(secs),
+    };
+    if locked {
+        return vec![restart(5)];
+    }
+    vec![
+        restart(5),
+        restart(30),
+        restart(120),
+        ServiceAction {
+            action_type: ServiceActionType::None,
+            delay: Duration::default(),
+        },
+    ]
+}
+
+fn set_actions(svc: &windows_service::service::Service, actions: Vec<ServiceAction>) -> Result<()> {
     svc.update_failure_actions(ServiceFailureActions {
         reset_period: ServiceFailureResetPeriod::After(Duration::from_secs(10 * 60)),
         reboot_msg: None,
         command: None,
-        actions: Some(vec![
-            ServiceAction {
-                action_type: ServiceActionType::Restart,
-                delay: Duration::from_secs(5),
-            },
-            ServiceAction {
-                action_type: ServiceActionType::Restart,
-                delay: Duration::from_secs(30),
-            },
-            ServiceAction {
-                action_type: ServiceActionType::Restart,
-                delay: Duration::from_secs(120),
-            },
-            ServiceAction {
-                action_type: ServiceActionType::None,
-                delay: Duration::default(),
-            },
-        ]),
+        actions: Some(actions),
     })?;
     svc.set_failure_actions_on_non_crash_failures(true)?;
     Ok(())
@@ -322,6 +377,9 @@ pub fn install(account: Option<String>, password: Option<String>) -> Result<()> 
                     }
                 }
             }
+            if let Err(e) = crate::protect::allow_own_service(a) {
+                println!("  WARNING: {a} may not lock its own service ({e:#}); tamper protection would stay incomplete.");
+            }
             println!("grant privileges:  deelpe-winagent rights grant --account \"{a}\"");
         }
         None => {
@@ -354,7 +412,29 @@ pub fn install(account: Option<String>, password: Option<String>) -> Result<()> 
     Ok(())
 }
 
-pub fn uninstall() -> Result<()> {
+/// Only with a release while tamper protection is on.
+fn release(code: Option<&str>) -> Result<()> {
+    deelpe_core::protect::release(std::path::Path::new(config::DIR), code, |p, d| {
+        Ok(std::fs::write(p, d)?)
+    })
+}
+
+/// Let go of the locks for half an hour, with the device's code.
+pub fn unlock(code: &str) -> Result<()> {
+    release(Some(code))?;
+    println!(
+        "released for {} minutes.",
+        deelpe_core::protect::RELEASE_MINS
+    );
+    Ok(())
+}
+
+fn is_locked() -> bool {
+    deelpe_core::protect::Store::load(std::path::Path::new(config::DIR)).locked(chrono::Utc::now())
+}
+
+pub fn uninstall(code: Option<&str>) -> Result<()> {
+    release(code)?;
     let m = manager(ServiceManagerAccess::CONNECT)?;
     let svc = m.open_service(
         SERVICE_NAME,
@@ -364,6 +444,10 @@ pub fn uninstall() -> Result<()> {
         svc.stop()?;
     }
     svc.delete()?;
+    // The release would otherwise greet the next installation on this device
+    // as "locked".
+    let _ =
+        std::fs::remove_file(std::path::Path::new(config::DIR).join(deelpe_core::protect::STORE));
     // A browser that keeps asking for an agent that no longer exists waits
     // for the timeout on every upload.
     crate::browser::remove_policy()?;
@@ -378,6 +462,13 @@ pub fn start() -> Result<()> {
         SERVICE_NAME,
         ServiceAccess::START | ServiceAccess::QUERY_CONFIG,
     )?;
+    // Locked, the service keeps all of the following in order itself, and
+    // nobody else has the right to.
+    if is_locked() {
+        svc.start::<&str>(&[])?;
+        println!("service started. log: {}", config::LOG_PATH);
+        return Ok(());
+    }
     // Reapplied before every start, not only when installing — for the same
     // reason as the access list below it: a service that was installed before
     // this version has no recovery action, and without one it would stay down
@@ -420,6 +511,9 @@ pub fn start() -> Result<()> {
                 // Not `cfg.executable_path`: that is the whole command
                 // line including arguments, not a file path.
                 repair_access(&std::env::current_exe()?, &acct);
+                if let Err(e) = crate::protect::allow_own_service(&acct) {
+                    println!("WARNING: {acct} may not lock its own service ({e:#}); tamper protection would stay incomplete.");
+                }
             }
         }
     }
@@ -467,7 +561,8 @@ fn repair_access(exe: &std::path::Path, account: &str) {
     }
 }
 
-pub fn stop() -> Result<()> {
+pub fn stop(code: Option<&str>) -> Result<()> {
+    release(code)?;
     let m = manager(ServiceManagerAccess::CONNECT)?;
     m.open_service(SERVICE_NAME, ServiceAccess::STOP)?.stop()?;
     println!("service stopped.");
@@ -479,6 +574,9 @@ pub fn status() -> Result<()> {
     match m.open_service(SERVICE_NAME, ServiceAccess::QUERY_STATUS) {
         Ok(svc) => println!("service: {:?}", svc.query_status()?.current_state),
         Err(_) => println!("service: not installed"),
+    }
+    if is_locked() {
+        println!("tamper protection: on");
     }
     Ok(())
 }

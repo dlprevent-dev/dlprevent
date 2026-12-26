@@ -99,6 +99,11 @@ pub trait CredentialStore: Send + Sync {
     fn store(&mut self, fresh: &Credentials) -> Result<()>;
 }
 
+/// The stop comes from a person and not from the machine going down. Set by
+/// the service before its loop ends.
+pub static STOPPED_BY_HAND: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 pub struct Session {
     client: Client,
     /// Where fresh credentials belong. See [`CredentialStore`].
@@ -194,9 +199,11 @@ impl Session {
         // Fetched last, so that this round's lines go along too.
         let (log_next, log) = crate::agentlog::since(self.log_seq);
         report.log = log;
+        crate::protect::attach(report);
         let out = self.client.report(report).await;
         match &out {
             Ok(resp) => {
+                crate::protect::settle(report, resp.config.protection.as_ref());
                 if self.failures > 0 {
                     info!(attempts = self.failures, central = %self.creds.url, "central answers again");
                 }
@@ -207,11 +214,37 @@ impl Session {
                 // dashboard should show that the agent keeps trying — and
                 // what it fails on.
                 self.rejected();
+                if e.is::<crate::net::Revoked>() {
+                    crate::protect::let_go();
+                }
                 warn!(attempt = self.failures, central = %self.creds.url, "report not accepted: {e:#}");
             }
         }
         self.renew().await;
         out
+    }
+
+    /// One last report before the service ends, if there is something to say
+    /// (see [`crate::protect::sign_off`]). Without it the central server
+    /// cannot tell a device that was shut down from one that was silenced.
+    ///
+    /// Short: Windows gives a service only seconds at shutdown.
+    pub async fn goodbye(&mut self, generation: i64) {
+        let kind = if STOPPED_BY_HAND.load(std::sync::atomic::Ordering::Relaxed) {
+            crate::central::TamperKind::Stopped
+        } else {
+            crate::central::TamperKind::Shutdown
+        };
+        if !crate::protect::sign_off(kind) {
+            return;
+        }
+        let mut last = Report {
+            generation: Some(generation),
+            ..Default::default()
+        };
+        // An answer that does not make it back is no loss: the event stays
+        // on the disk and goes out again at the next start.
+        let _ = tokio::time::timeout(Duration::from_secs(3), self.send(&mut last)).await;
     }
 
     /// Accepted: adopt the read pointer, follow the central server's
@@ -374,6 +407,7 @@ mod tests {
                 edge_enrollment_token: None,
                 guard: None,
                 content_rules: Vec::new(),
+                protection: None,
             },
             learn: Vec::new(),
         }

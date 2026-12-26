@@ -2,7 +2,7 @@
   import { go, handoff, showAlertsFor } from '../lib/router.svelte';
   import { onMount } from 'svelte';
   import { resource } from '../lib/resource.svelte';
-  import { agentOutdated, api, ago, attention, bulkEligible, canFinishLearning, canUpdate, certState, daysInReview, fmtBytes, fmtTime, fmtUtc, platformFor, selfReplacingPlatform, updateStuck } from '../lib/api';
+  import { agentOutdated, api, ago, attention, bulkEligible, canFinishLearning, canProtect, canUpdate, certState, daysInReview, fmtBytes, fmtTime, fmtUtc, platformFor, protectionText, releasedUntil, selfReplacingPlatform, updateStuck } from '../lib/api';
   import { notify, isAdmin } from '../lib/session.svelte';
   import { createSort, sortRows, matches } from '../lib/sort.svelte';
   import type { Agent, Binary, LogRow, ReleaseView, Token, TokenCreated } from '../lib/types';
@@ -12,6 +12,8 @@
   import SearchBox from '../lib/SearchBox.svelte';
   import SortHeader from '../lib/SortHeader.svelte';
   import Rollout from '../lib/Rollout.svelte';
+  import Protection from '../lib/Protection.svelte';
+  import Release from '../lib/Release.svelte';
   import { ask } from '../lib/confirm.svelte';
 
   let uploading = $state<string | null>(null);
@@ -208,9 +210,9 @@
   // Three questions, three tabs: how are the devices, what goes out when, and
   // how does a new one get in. The tab sits in the address so that it can be
   // linked and survives a reload.
-  type Tab = 'devices' | 'updates' | 'enrollment';
+  type Tab = 'devices' | 'updates' | 'protection' | 'enrollment';
   const fromUrl = new URLSearchParams(location.search).get('tab');
-  let tab = $state<Tab>(fromUrl === 'updates' || fromUrl === 'enrollment' ? fromUrl : 'devices');
+  let tab = $state<Tab>(fromUrl === 'updates' || fromUrl === 'protection' || fromUrl === 'enrollment' ? fromUrl : 'devices');
   function pickTab(t: Tab) { tab = t; history.replaceState({}, '', t === 'devices' ? '/agents' : `/agents?tab=${t}`); }
 
   type Tile = 'offline' | 'outdated' | 'attention' | 'learning';
@@ -246,7 +248,7 @@
   }
   async function copy(t: string) { await navigator.clipboard.writeText(t); notify('Copied'); }
   async function revoke(a: Agent) {
-    if (!(await ask({ title: 'Revoke agent', body: `"${a.name}" will no longer be let in.`, detail: 'Its certificate is rejected from the next report on. The device keeps running and keeps its local log; it just cannot report any more.', confirmLabel: 'Revoke', danger: true }))) return;
+    if (!(await ask({ title: 'Revoke agent', body: `"${a.name}" will no longer be let in.`, detail: 'Its certificate is rejected from the next report on. The device keeps running and keeps its local log; it just cannot report any more. Tamper protection lets go of it, so the agent can be removed.', confirmLabel: 'Revoke', danger: true }))) return;
     try { await api(`/api/agents/${a.id}`, { method: 'DELETE' }); notify('Agent revoked'); load(); } catch (err) { notify((err as Error).message, true); }
   }
   /// Let this one agent fetch its binary. The rollout plan applies
@@ -279,6 +281,10 @@
   const rel = $derived(releases.data);
   const loadRelease = releases.reload;
   let relBusy = $state('');
+
+  /// Tamper protection: the switch for all, and the device being released.
+  const guarded = resource(() => api<{ enabled: boolean }>('/api/protection'));
+  let releasing = $state<Agent | null>(null);
 
   async function checkRelease() {
     relBusy = 'check';
@@ -448,8 +454,8 @@
 </div>
 
 <nav class="tabs" aria-label="Agents sections">
-  {#each [['devices', 'Devices'], ['updates', 'Updates'], ['enrollment', 'Enrollment']] as [id, name]}
-    {#if admin || id !== 'updates'}
+  {#each [['devices', 'Devices'], ['updates', 'Updates'], ['protection', 'Protection'], ['enrollment', 'Enrollment']] as [id, name]}
+    {#if admin || (id !== 'updates' && id !== 'protection')}
       <button type="button" class:on={tab === id} aria-current={tab === id ? 'page' : undefined} onclick={() => pickTab(id as Tab)}>{name}</button>
     {/if}
   {/each}
@@ -548,6 +554,10 @@
   </div>
 {/if}
 
+{#if tab === 'protection' && admin}
+  <Protection {agents} enabled={guarded.data?.enabled} onchange={guarded.reload} onshow={showDevice} />
+{/if}
+
 {#if tab === 'devices'}
 <div class="toolbar">
   <SearchBox bind:value={q} placeholder="Name, address, version, state…" />
@@ -639,6 +649,7 @@
                     <button class="btn sm danger" onclick={() => deleteAgent(a)}>Delete</button>
                   {:else}
                     {#if canFinishLearning(a)}<button class="btn sm" disabled={!!a.learn_confirm_requested} onclick={() => finishLearning(a)}>{a.learn_confirm_requested ? 'Finishing…' : 'Finish learning'}</button>{/if}
+                    {#if guarded.data?.enabled && canProtect(a)}<button class="btn sm" onclick={() => (releasing = a)}>{releasedUntil(a) ? 'Maintenance…' : 'Release…'}</button>{/if}
                     <button class="btn sm danger" onclick={() => revoke(a)}>Revoke</button>
                   {/if}
                 </div>
@@ -649,6 +660,9 @@
                   <span class="k">Service running since</span><span>{fmtTime(a.status.started_at)}</span>
                   <span class="k">Learning phase</span><span>{a.status.learn_phase}{#if daysInReview(a.status) !== null} <span class="badge warn" title="Learning ended; the agent keeps unknown traffic silent until the phase is finished.">waiting for review {daysInReview(a.status)} d</span>{/if}</span>
                   <span class="k">Sensors</span><span>{#each a.status.sensors as s}<span class="badge {s.ok ? 'ok' : 'bad'}" title={s.error ?? ''}><span class="dot"></span> {s.name}</span> {/each}</span>
+                  {#if guarded.data?.enabled && canProtect(a)}
+                    <span class="k">Tamper protection</span><span>{protectionText(a)}{#if releasedUntil(a)} <span class="badge warn">maintenance until {fmtTime(releasedUntil(a)!)}</span>{/if}{#if a.signed_off && !a.online}<div class="cell-2">{a.signed_off === 'shutdown' ? 'The machine was shut down.' : 'The agent was stopped.'}</div>{/if}</span>
+                  {/if}
                   <span class="k">Protected folders</span><span>{#each a.status.watched as w}<div class="mono">{w}</div>{:else}<span class="muted">none</span>{/each}</span>
                   {#if a.kind !== 'windows_server'}
                     <span class="k">Content rules</span><span>{#if a.status.content_rules?.length}{a.status.content_rules.map((e) => e === 'browser' ? 'browser uploads and pastes' : 'copies').join(', ')}{:else}<span class="muted" title={a.status.content_rules ? 'This platform cannot check contents.' : 'The agent is older than the content rules. Update it.'}>not applied</span>{/if}</span>
@@ -750,6 +764,10 @@
   </div>
   {/if}
 </div>
+{/if}
+
+{#if releasing}
+  <Release agent={releasing} onclose={() => (releasing = null)} onchange={load} />
 {/if}
 
 {#if showToken}

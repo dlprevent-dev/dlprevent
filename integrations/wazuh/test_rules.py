@@ -27,12 +27,13 @@ guard = "LLM guard: 1 × prompt injection in the result of tool web_extract, rul
 CASES = [
     (alert("new"), 100500), (alert("flagged"), 100500), (alert("something_new"), 100500),
     (alert("deviation", "a"), 100501), (alert("hard_limit", "b"), 100502), (alert("denied", "c"), 100503),
+    (alert("tamper", "t"), 100505),
     (alert("denied", "d", via=guard), 100504), (alert("flagged", "d", via=guard), 100504),
     (alert("deviation", "e"), 100501), (alert("denied", "e"), 100503), (alert("hard_limit", "e"), 100510),
     *[(alert("denied", None), 100503)] * 4,
     *[(alert("denied", "absent"), 100503)] * 4,
     ({"feed": {"error": "URLError: refused"}}, 100520),
-    (audit("alert_ack"), 100530), (audit("agent_revoke"), 100533), (audit("siem_update"), 100533),
+    (audit("alert_ack"), 100530), (audit("agent_revoke"), 100533), (audit("siem_update"), 100533), (audit("agent_maintenance"), 100533),
     (audit("rule_create"), 100530), (audit("user_create"), 100534),
     *[(audit("login_failed"), 100531)] * 4, (audit("login_failed"), 100532),
 ]

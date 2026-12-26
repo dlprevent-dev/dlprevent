@@ -49,7 +49,8 @@ impl CentralConfig {
         write_private(path, serde_json::to_string_pretty(self)?.as_bytes())
     }
     pub fn save(&self) -> Result<()> {
-        self.save_to(Path::new(CONFIG_PATH))
+        // Tamper protection keeps this file immutable.
+        deelpe_core::protect::with_files_open(|| self.save_to(Path::new(CONFIG_PATH)))
     }
     pub fn remove() -> Result<bool> {
         match std::fs::remove_file(CONFIG_PATH) {
@@ -219,7 +220,7 @@ pub async fn enroll(
 }
 
 /// Write atomically and with mode 0600.
-fn write_private(path: &Path, data: &[u8]) -> Result<()> {
+pub fn write_private(path: &Path, data: &[u8]) -> Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     if let Some(dir) = path.parent() {

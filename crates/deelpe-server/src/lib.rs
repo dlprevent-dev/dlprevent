@@ -16,6 +16,7 @@ mod binaries;
 pub mod db;
 pub mod mail;
 mod pki;
+pub mod protection;
 mod release;
 mod retention;
 pub mod rollout;
@@ -180,6 +181,7 @@ pub async fn run(ext: Extension) -> Result<()> {
     let reputation = tokio::spawn(abuseipdb::run(state.clone(), stop.clone()));
     let notify = tokio::spawn(mail::run(state.clone(), stop.clone()));
     let releases = tokio::spawn(release::run(state.clone(), stop.clone()));
+    let protection = tokio::spawn(protection::run(state.clone(), stop.clone()));
     let extra = match ext.start {
         Some(start) => start(state.clone(), stop.clone())
             .await
@@ -218,6 +220,7 @@ pub async fn run(ext: Extension) -> Result<()> {
         ("reputation", reputation),
         ("notifications", notify),
         ("releases", releases),
+        ("tamper protection", protection),
     ];
     for (name, h) in own.into_iter().chain(extra) {
         match tokio::time::timeout(std::time::Duration::from_secs(10), h).await {

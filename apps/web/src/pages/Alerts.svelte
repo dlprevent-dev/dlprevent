@@ -481,13 +481,13 @@
             <td class="nowrap" title={fmtUtc(a.last_at ?? a.at)}>{fmtTime(a.last_at ?? a.at)}{#if a.last_at && a.last_at !== a.at}<div class="cell-2">since {fmtTime(a.at)}</div>{/if}</td>
             <td>
               <button class="linkish" onclick={(e) => filterOrigin(a, e)} title="Show only alerts from {a.origin_name}">{a.origin_name}</button>
-              <div class="cell-2">{a.kind === 'access' ? 'Access' : 'Endpoint'}</div>
+              <div class="cell-2">{a.kind === 'access' ? 'Access' : a.kind === 'tamper' ? 'Agent' : 'Endpoint'}</div>
             </td>
             <td><div class="ellipsis">{a.user_display ?? a.process ?? '–'}</div>{#if a.remote && a.kind === 'access'}<div class="cell-2">from {a.remote}</div>{:else if a.user_display && a.process}<div class="cell-2">{a.process}</div>{/if}</td>
             <td>{#if g}<div class="finding">{g.what}</div>{:else}<div class="ellipsis">{a.path ?? '–'}</div>{/if}{#if contentOf(a).length}<div class="cell-2">Content: {contentOf(a).map(findingLabel).join(', ')}</div>{/if}{#if a.remote && a.kind === 'endpoint'}<div class="cell-2">→ {a.remote}{#if destOf(a)}<span class="dest"> {destOf(a)}</span>{/if}</div>{/if}</td>
             <!-- The guard judges text: it has no files and no volume. -->
-            <td class="num">{g ? '–' : a.file_count}</td>
-            <td class="num">{g ? '–' : fmtBytes(a.bytes)}</td>
+            <td class="num">{g || a.kind === 'tamper' ? '–' : a.file_count}</td>
+            <td class="num">{g || a.kind === 'tamper' ? '–' : fmtBytes(a.bytes)}</td>
             <td><span class="badge {verdictClass(a.verdict)}">{verdictLabel(a.verdict)}</span>{#if iv}<span class="badge {iv.tone} did" title="What the agent did. The verdict beside it only judges the destination.">{iv.label}</span>{/if}{#if a.reason}<div class="cell-2 finding" style="max-width:240px">{a.reason}</div>{/if}</td>
             <td class="nowrap">{#if a.acknowledged_at}<span class="badge ok"><Icon name="check" size={12} /> done</span>{:else}<span class="badge warn">open</span>{/if}</td>
             <td class="nowrap">
@@ -523,6 +523,8 @@
                     <GuardReport agent={a.agent_id} profile={g.profile} route={g.route} rules={g.rules} />
                   {/if}
                   <span class="k">Text</span><span class="muted">Not kept: the guard passes on what it found and where, never the prompt or the answer.</span>
+                {:else if a.kind === 'tamper'}
+                  <span class="k">Agent</span><span>{a.reason}<div class="cell-2">Nobody released this device for it. Planned work: release it under Agents first.</div></span>
                 {:else}
                 {#if viaOf(a)}<span class="k">How</span><span>{viaOf(a)}</span>{/if}
                 <span class="k">Files ({a.file_count})</span><span>{#each a.files as f}<div class="mono">{f}</div>{:else}<span class="muted">no individual files</span>{/each}</span>

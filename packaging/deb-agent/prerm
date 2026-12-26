@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+# Remove and upgrade alike: under tamper protection only with a release. An
+# agent from before that does not know the command and ends with another
+# number.
+if [ -x /usr/bin/deelpe ]; then
+    rc=0; /usr/bin/deelpe protection check || rc=$?
+    [ "$rc" -ne 10 ] || exit 1
+fi
+#DEBHELPER#
+exit 0

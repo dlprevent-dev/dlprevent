@@ -1351,7 +1351,7 @@ const ENROLLMENT_TOKEN_VALUES: &[(&str, &str)] = &[
 
 /// One entry of the policy: subkey, name, value.
 #[derive(Debug, PartialEq, Eq)]
-enum Value {
+pub(crate) enum Value {
     Dword(u32),
     Text(&'static str),
     /// A string only known at runtime — an enrollment token from the config.
@@ -1411,7 +1411,7 @@ fn policy() -> Vec<(&'static str, &'static str, Value)> {
 
 /// Set one registry value under `HKLM\<path>`, creating the key if need be.
 #[cfg(windows)]
-fn write_value(path: &str, name: &str, value: &Value) -> anyhow::Result<()> {
+pub(crate) fn write_value(path: &str, name: &str, value: &Value) -> anyhow::Result<()> {
     use anyhow::Context;
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::System::Registry::{

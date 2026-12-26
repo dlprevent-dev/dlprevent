@@ -148,6 +148,7 @@ fn report_wire_format() {
         learn_done: vec![],
         log: vec![],
         roaming: None,
+        tamper: Vec::new(),
     };
     assert_eq!(
         serde_json::to_string(&r).unwrap(),
@@ -221,6 +222,7 @@ fn config_wire_format() {
         edge_enrollment_token: None,
         guard: None,
         content_rules: Vec::new(),
+        protection: None,
     };
     assert_eq!(
         serde_json::to_string(&c).unwrap(),

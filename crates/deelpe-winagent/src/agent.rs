@@ -138,6 +138,8 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
                 learn_until: None,
                 guard: None,
                 content_rules: Some(Vec::new()),
+                // The session fills it in.
+                protection: None,
             }),
             alerts: Vec::new(),
             access_alerts: alerts.clone(),
@@ -241,6 +243,7 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
             _ = stop.changed() => {
                 if *stop.borrow() {
                     info!("stop signal, agent shuts down");
+                    session.goodbye(st.generation).await;
                     return Ok(());
                 }
             }

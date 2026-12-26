@@ -68,6 +68,7 @@ Good to know:
 | 100502 | 12 | `hard_limit`: too many files |
 | 100503 | 12 | `denied`: forbidden destination or access |
 | 100504 | 12 | a finding of the LLM guard |
+| 100505 | 12 | `tamper`: somebody stopped, killed or changed a protected agent, or it went silent |
 | 100510 | 14 | three alarms of one user within 10 minutes |
 | 100520 | 8 | alerts are not being fetched |
 | 100530–100534 | 3–10 | audit log: sign-ins, accounts, deleted rules and agents (Enterprise) |
@@ -164,7 +165,7 @@ The alarms are findings in `wazuh-findings-v5-security`, with
 
 | Level | When |
 |---|---|
-| high | `deviation`, `hard_limit`, `denied`, a finding of the LLM guard, and in the audit log a removed agent or rule or a changed connector |
+| high | `deviation`, `hard_limit`, `denied`, `tamper`, a finding of the LLM guard, and in the audit log a removed agent or rule or a changed connector |
 | medium | alerts are not being fetched; audit log: a user, second factor, single sign-on or API key was changed |
 | low | audit log: a failed sign-in |
 | informational | everything else |
@@ -192,4 +193,6 @@ python3 test_wazuh5.py --indexer … --ca-file … --password-file …   # 5.0: 
 
 The manager images download a large vulnerability feed; switch
 `<vulnerability-detection>` off in a test container. Give the 5.0 indexer its
-2 GB heap: with less it answers logtests wrongly.
+2 GB heap: with less it answers logtests wrongly. On a brand-new indexer
+wait until its first download is through (about five minutes) before
+installing; if nothing is recognised afterwards, remove and install again.

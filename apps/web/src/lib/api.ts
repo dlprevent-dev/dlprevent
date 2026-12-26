@@ -251,6 +251,26 @@ export function updateStuck(agent: { update_requested: string | null; update_sen
  *  Everything here is already in the agent's report, but was spread over a
  *  tooltip, an expanded row and a button label. `update`: it also stands in
  *  the way of an update. */
+/** Which agents know tamper protection; the same list as `protection::applies_to`. */
+export function canProtect(a: Agent): boolean {
+  return !a.revoked_at && ['linux', 'windows_server', 'windows_client'].includes(a.kind);
+}
+
+/** Until when the device is released, or `null`. */
+export function releasedUntil(a: Agent, now = Date.now()): string | null {
+  return a.maintenance_until && new Date(a.maintenance_until).getTime() > now ? a.maintenance_until : null;
+}
+
+/** Tamper protection in words, for the row of one device. */
+export function protectionText(a: Agent, now = Date.now()): string {
+  switch (a.status?.protection) {
+    case 'locked': return releasedUntil(a, now) ? 'release sent, the device has not confirmed it yet' : 'on';
+    case 'open': return 'released';
+    case 'failed': return 'incomplete';
+    default: return 'not active yet: the agent is older, or has not reported since it was switched on';
+  }
+}
+
 export function attention(a: Agent, now = Date.now()): { short: string; what: string; update?: boolean }[] {
   if (a.revoked_at) return [];
   const out: { short: string; what: string; update?: boolean }[] = [];
@@ -262,6 +282,7 @@ export function attention(a: Agent, now = Date.now()): { short: string; what: st
       ? { short: 'cannot update itself', what: s.error ?? 'The service account may not replace the program.', update: true }
       : { short: `${s.name} not working`, what: s.error ?? 'The sensor reports a problem.' });
   }
+  if (a.status?.protection === 'failed') out.push({ short: 'protection incomplete', what: 'Tamper protection is switched on, but this device could not put all of it in place. Its log says why.' });
   if (updateStuck(a)) out.push({ short: 'update not picked up', what: 'It reported since and did not act on the order. Its log says why; a version from before self-update has to be replaced by hand once.', update: true });
   const review = daysInReview(a.status, now);
   if (review !== null && review >= 7) out.push({ short: `in review for ${review} d`, what: 'Unknown traffic stays silent until the learning phase is finished.' });
@@ -270,10 +291,10 @@ export function attention(a: Agent, now = Date.now()): { short: string; what: st
 
 /** Verdicts in the order they should appear in the filter: first what
  *  intervenes, then what stands out, last what merely tags along. */
-export const VERDICTS = ['denied', 'hard_limit', 'deviation', 'inbound', 'flagged', 'new', 'no_profile', 'known', 'learning'] as const;
+export const VERDICTS = ['tamper', 'denied', 'hard_limit', 'deviation', 'inbound', 'flagged', 'new', 'no_profile', 'known', 'learning'] as const;
 
 export function isAlarm(verdict: string): boolean {
-  return verdict === 'denied' || verdict === 'hard_limit' || verdict === 'deviation';
+  return verdict === 'tamper' || verdict === 'denied' || verdict === 'hard_limit' || verdict === 'deviation';
 }
 
 export function verdictClass(v: string): string {
@@ -319,7 +340,7 @@ export function interventionOf(a: Alert): Intervention | null {
 
 export function verdictLabel(v: string): string {
   const m: Record<string, string> = {
-    denied: 'Denied', hard_limit: 'Hard limit', deviation: 'Deviation', new: 'New', flagged: 'Flagged', learning: 'Learning',
+    tamper: 'Tampering', denied: 'Denied', hard_limit: 'Hard limit', deviation: 'Deviation', new: 'New', flagged: 'Flagged', learning: 'Learning',
     known: 'Known', no_profile: 'No profile', ok: 'OK', inbound: 'Arrived',
   };
   return m[v] ?? v;

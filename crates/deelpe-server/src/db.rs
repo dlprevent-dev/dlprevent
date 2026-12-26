@@ -149,6 +149,8 @@ pub struct AgentSettings {
     pub report_interval_secs: i64,
     pub learn_days: i64,
     pub learn_push_enabled: bool,
+    /// See `crate::protection`.
+    pub tamper_protection: bool,
     pub allow_processes: String,
     /// When the agents are told to fetch the program staged here and replace
     /// themselves with it. By hand only, by default: anything else swaps the
@@ -162,7 +164,8 @@ pub struct AgentSettings {
 }
 
 pub async fn agent_settings(pool: &PgPool) -> Result<AgentSettings> {
-    const KEYS: [&str; 7] = [
+    const KEYS: [&str; 8] = [
+        crate::protection::SETTING,
         "config_generation",
         "report_interval_secs",
         "learn_days",
@@ -191,6 +194,9 @@ pub async fn agent_settings(pool: &PgPool) -> Result<AgentSettings> {
             .and_then(serde_json::Value::as_i64)
             .unwrap_or(7),
         learn_push_enabled: get("learn_push_enabled")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false),
+        tamper_protection: get(crate::protection::SETTING)
             .and_then(serde_json::Value::as_bool)
             .unwrap_or(false),
         allow_processes: get("allow_processes")
@@ -573,10 +579,19 @@ pub struct AgentRow {
     /// Reset to its image every night and enrolled again on every boot
     /// (`agent::reenroll`). Migration 0023.
     pub non_persistent: bool,
+    /// Tamper protection, migration 0033: released from..until, how the
+    /// agent signed off, and the code (never in the list).
+    pub maintenance_from: Option<DateTime<Utc>>,
+    pub maintenance_until: Option<DateTime<Utc>>,
+    pub signed_off: Option<String>,
+    #[serde(skip)]
+    pub release_code: Option<String>,
+    #[serde(skip)]
+    pub release_code_shown_at: Option<DateTime<Utc>>,
 }
 
 pub const AGENT_COLS: &str =
-    "id, name, kind, version, cert_fingerprint, cert_not_after, enrolled_at, last_seen, last_addr, status, revoked_at, update_requested, update_sent_at, update_sent_sha, learn_confirm_requested, non_persistent";
+    "id, name, kind, version, cert_fingerprint, cert_not_after, enrolled_at, last_seen, last_addr, status, revoked_at, update_requested, update_sent_at, update_sent_sha, learn_confirm_requested, non_persistent, maintenance_from, maintenance_until, signed_off, release_code, release_code_shown_at";
 
 /// The agent for a client certificate. The previous fingerprint counts as
 /// long as `prev_cert_until` lies in the future: otherwise an agent locks
@@ -662,7 +677,7 @@ impl Origin {
 /// up this list; unknown verdicts count as the bottom.
 macro_rules! verdict_rank {
     ($v:literal) => {
-        concat!("COALESCE(array_position(ARRAY['ok','no_profile','learning','inbound','new','flagged','deviation','hard_limit','denied'], ", $v, "), 0)")
+        concat!("COALESCE(array_position(ARRAY['ok','no_profile','learning','inbound','new','flagged','deviation','hard_limit','denied','tamper'], ", $v, "), 0)")
     };
 }
 
