@@ -630,7 +630,7 @@ things in passing:
 | stop the service | the service does not accept a stop | systemd refuses `stop` and `restart` |
 | disable or delete it | access denied; start type and program path are put back | `disable` and `mask` are undone |
 | kill it | comes back after five seconds, however often | comes back after two seconds, however often |
-| replace or delete the program or the credentials | the files are held open | the files are immutable (`chattr +i`) |
+| replace or delete the program or the credentials | the files are held open | the files are immutable (`chattr +i`), the unit file too |
 | uninstall or upgrade it | only with a release | `apt` and `dnf` refuse without a release |
 
 **What becomes an alert** (verdict *Tampering*, in the red counter, the email
@@ -664,6 +664,11 @@ reason and are in the audit log with your name:
 There is no password for the whole fleet on purpose: it would be known to
 everybody after the third uninstall.
 
+An agent that came from 0.4.0 or older through the dashboard still has the old
+package registered, and that one does not ask. `dnf remove` is refused all the
+same. `apt remove` ends without an error, but the agent stays, starts at boot
+and reports it. Install the package of this version once to have `apt` refuse.
+
 Updates **from the dashboard** need no release. Package upgrades, a group
 policy script that replaces the program, and `ansible` do. Revoking an agent,
 or switching the protection off, takes the locks off as well.
@@ -689,7 +694,7 @@ not to give users local administrator rights.
 # Linux, as root
 rm -f /run/systemd/system/deelpe.service.d/50-tamper-protection.conf
 systemctl daemon-reload && systemctl stop deelpe
-chattr -i /usr/bin/deelpe /etc/deelpe/central.json
+chattr -i /usr/bin/deelpe /etc/deelpe/central.json /usr/lib/systemd/system/deelpe.service
 rm -f /var/lib/deelpe/protection.json
 ```
 

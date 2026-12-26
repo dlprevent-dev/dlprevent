@@ -4,7 +4,7 @@ Every package this project pulls in directly, grouped by the artifact that
 ships it. Purpose: before updating an app, see which packages that update
 touches.
 
-Snapshot: 2026-12-25, workspace version 0.4.0. Declared = the range in the
+Snapshot: 2026-12-26, workspace version 0.5.0. Declared = the range in the
 manifest, Resolved = what `Cargo.lock` / `package-lock.json` currently pin.
 Regenerate with the commands at the bottom.
 
@@ -59,7 +59,8 @@ rules. These read untrusted files, so their security releases matter:
 
 Behind the `net` feature (agents only; the server does not enable it). `ring`
 and `sha2` sit in the smaller `signing` feature (release signatures), which
-`net` includes and the server enables by itself:
+`net` includes and the server enables by itself. `net` also brings the
+workspace `tokio`:
 
 | Package | Declared | Resolved | Features |
 |---|---|---|---|
