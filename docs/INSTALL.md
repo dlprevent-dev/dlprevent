@@ -1521,7 +1521,10 @@ the next `apt install` of a `.deb` puts the package's file back.
 
 **By hand.** With [tamper protection](SERVER.md#tamper-protection) on, `apt`
 and `dnf` refuse an upgrade or a removal until the device is released, in the
-dashboard or with `sudo deelpe protection unlock --code <CODE>`.
+dashboard or with `sudo deelpe protection unlock --code <CODE>`. If the agent
+came from 0.4.0 or older through the dashboard, `apt remove`
+[does not refuse yet](SERVER.md#releasing-a-device); installing a newer package
+once changes that.
 
 ```bash
 sudo apt install ./deelpe_<new>.deb && sudo systemctl restart deelpe
@@ -1965,6 +1968,9 @@ Package the EXE with the install script above as a Win32 app
 - **Detection rule:** file `C:\Program Files\deelpe\deelpe-winagent.exe`
   exists — or better, a script that checks the output of `--version`, so an
   update is detected (the EXE carries no file version).
+- **Under [tamper protection](SERVER.md#tamper-protection)** both the uninstall
+  and a new version of the package fail until the device is released. Update
+  from the dashboard instead.
 - **Context:** system, not user.
 
 ### Windows via Ansible
@@ -2170,6 +2176,12 @@ sudo systemctl restart deelpe-server
 At startup the server issues a new certificate as soon as a name from the
 list is missing — with the same CA. The fingerprint shown in the dashboard
 does **not** change.
+
+> **With [tamper protection](SERVER.md#tamper-protection) on, release the
+> devices now**, while they still reach the server: `central.json` is locked and
+> the service cannot be stopped. For the whole fleet, switch the protection off
+> under **Agents → Protection** and on again after step 3. If the old address is
+> already gone, every device needs its one-time code.
 
 **2. Move the server** (new IP, firewall rules, DNS). Open the dashboard
 under the new address and sign in — that also proves the certificate fits.

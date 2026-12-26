@@ -270,6 +270,26 @@ In the last two cases the agent refuses to swap **on purpose**: it would
 otherwise replace itself and stop, because nobody would start it again. An
 outdated running agent beats an up-to-date dead one.
 
+## Stopping, restarting or removing the agent is refused
+
+The device is under [tamper protection](SERVER.md#tamper-protection):
+
+| Where | Message |
+|---|---|
+| Linux, `systemctl stop` or `restart` | *Operation refused, unit deelpe.service may be requested by dependency only* |
+| Linux, `apt`, `dnf` | *this agent is under tamper protection* |
+| Linux, changing `/usr/bin/deelpe` or `/etc/deelpe/central.json` as root | *Operation not permitted* |
+| Windows, `sc stop` | error 1052 |
+| Windows, `sc config`, `sc delete` | *Access is denied* |
+
+Release the device under **Agents** → **Release…**, or with its one-time code,
+and try again. `deelpe protection status` shows the state on Linux. A changed
+`/etc/deelpe/config.json` needs the release too, because the agent reads it
+only when it starts.
+
+`unrecognized subcommand 'protection'` during a `dnf upgrade` is harmless: the
+new package asks the old agent, and before 0.5.0 it does not know the command.
+
 ## `checksum mismatch` on the enrollment command
 
 The command carries the checksum of the program that was in place **when the
