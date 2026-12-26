@@ -8,7 +8,8 @@
 //!    under `/run`: gone after a reboot, and the service writes it again at
 //!    every start.
 //! 2. `disable` and `mask` are taken back.
-//! 3. The program and the credentials are immutable (`chattr +i`).
+//! 3. The program, the credentials and the unit file are immutable
+//!    (`chattr +i`).
 //!
 //! root can take off all of it. What is left then is the event in the
 //! dashboard.
@@ -20,6 +21,11 @@ use std::process::Command;
 
 pub const DIR: &str = "/var/lib/deelpe";
 const UNIT: &str = "deelpe.service";
+/// From the package, or put there by hand.
+const UNIT_FILES: [&str; 2] = [
+    "/usr/lib/systemd/system/deelpe.service",
+    "/etc/systemd/system/deelpe.service",
+];
 const DROP_IN: &str = "/run/systemd/system/deelpe.service.d/50-tamper-protection.conf";
 const DROP_IN_TEXT: &str = "# Written by deelpe while tamper protection is on.\n\
     [Unit]\nRefuseManualStop=yes\nStartLimitIntervalSec=0\n";
@@ -120,7 +126,18 @@ fn files() -> Vec<PathBuf> {
         .to_string_lossy()
         .trim_end_matches(" (deleted)")
         .to_string();
-    vec![exe.into(), deelpe::central::CONFIG_PATH.into()]
+    let mut files: Vec<PathBuf> = vec![exe.into(), deelpe::central::CONFIG_PATH.into()];
+    // A Debian package from before 0.5.0 does not ask before it is removed, and
+    // it stays registered when the agent updates itself. Without its unit file
+    // the agent would be gone after the next boot. A masked unit is a link to
+    // /dev/null and no file.
+    files.extend(
+        UNIT_FILES
+            .map(PathBuf::from)
+            .into_iter()
+            .filter(|p| p.is_file()),
+    );
+    files
 }
 
 pub struct Linux;
