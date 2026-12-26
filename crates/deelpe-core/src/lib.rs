@@ -23,6 +23,8 @@ pub mod net;
 pub mod netaddr;
 pub mod path;
 pub mod pipeline;
+#[cfg(feature = "signing")]
+pub mod protect;
 pub mod quarantine;
 pub mod rules;
 #[cfg(feature = "net")]

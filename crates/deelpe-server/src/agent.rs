@@ -12,7 +12,7 @@ use axum::{Extension, Json, Router};
 use chrono::Utc;
 use deelpe_core::central::{
     AgentConfig, EnrollRequest, EnrollResponse, RenewRequest, RenewResponse, Report,
-    ReportResponse, API_VERSION,
+    ReportResponse, API_VERSION, REVOKED, UNKNOWN_CERT,
 };
 use serde_json::json;
 use tracing::{info, warn};
@@ -194,7 +194,7 @@ async fn reenroll(
     };
     if revoked {
         warn!(peer = %peer.0, hostname, "revoked non-persistent agent tried to enroll again");
-        return Err(ApiError(StatusCode::FORBIDDEN, "agent revoked".into()));
+        return Err(ApiError(StatusCode::FORBIDDEN, REVOKED.into()));
     }
     let (cert_pem, fp, not_after) = st
         .pki
@@ -241,13 +241,10 @@ async fn authenticated_agent(
         ));
     };
     let Some(agent) = db::agent_by_fingerprint(&st.pool, &fp).await? else {
-        return Err(ApiError(
-            StatusCode::UNAUTHORIZED,
-            "unknown certificate".into(),
-        ));
+        return Err(ApiError(StatusCode::UNAUTHORIZED, UNKNOWN_CERT.into()));
     };
     if agent.revoked_at.is_some() {
-        return Err(ApiError(StatusCode::FORBIDDEN, "agent revoked".into()));
+        return Err(ApiError(StatusCode::FORBIDDEN, REVOKED.into()));
     }
     Ok((agent, fp))
 }
@@ -666,6 +663,15 @@ async fn report(
         Some(g) => crate::api::guard::order(&st.pool, agent.id, g).await?,
         None => None,
     };
+    let protection =
+        crate::protection::receive(&st.pool, &agent, &r, settings.tamper_protection, |build| {
+            let is = |sha: &str| !deelpe_core::central::update_due(sha, build);
+            agent.update_sent_sha.as_deref().is_some_and(is)
+                || crate::binaries::self_replacing_platform(&agent.kind, arch)
+                    .and_then(|p| crate::binaries::staged(&st, p))
+                    .is_some_and(|(sha, _)| is(&sha))
+        })
+        .await?;
     let config = AgentConfig {
         api_version: API_VERSION,
         generation: settings.generation,
@@ -685,6 +691,7 @@ async fn report(
         edge_enrollment_token: none_if_blank(&settings.edge_enrollment_token),
         guard,
         content_rules,
+        protection,
     };
     Ok(Json(ReportResponse {
         accepted_alerts,
@@ -1007,6 +1014,7 @@ mod report_tests {
             learn_until: None,
             guard: None,
             content_rules: None,
+            protection: None,
         };
         let r = Report {
             api_version: Some(API_VERSION),
@@ -1782,7 +1790,7 @@ mod report_tests {
             .unwrap();
         assert_eq!(
             enroll_kind(&st, "pool", "TS-01", AgentKind::WindowsClient).await,
-            Err("agent revoked".into())
+            Err(REVOKED.into())
         );
         sqlx::query("DELETE FROM agents")
             .execute(&pool)

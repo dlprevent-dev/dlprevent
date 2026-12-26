@@ -204,7 +204,8 @@
      "event.action": [
       "deviation",
       "hard_limit",
-      "denied"
+      "denied",
+      "tamper"
      ]
     },
     "guard": {
@@ -346,6 +347,47 @@
   },
   {
    "metadata": {
+    "title": "DLPrevent: tampering with the agent on {{ host.name }}",
+    "author": "DLPrevent",
+    "description": "Somebody stopped, killed, changed or tried to remove a protected agent, or it went silent.",
+    "references": [
+     "https://github.com/dlprevent-dev/dlprevent/tree/main/integrations/wazuh"
+    ]
+   },
+   "enabled": true,
+   "status": "stable",
+   "level": "high",
+   "logsource": {
+    "product": "dlprevent"
+   },
+   "detection": {
+    "condition": "selection",
+    "selection": {
+     "event.dataset": "dlprevent.alert",
+     "event.action": "tamper"
+    }
+   },
+   "mitre": {
+    "tactic": {
+     "id": [
+      "TA0005"
+     ],
+     "name": [
+      "Defense Evasion"
+     ]
+    },
+    "technique": {
+     "id": [
+      "T1562"
+     ],
+     "name": [
+      "Impair Defenses"
+     ]
+    }
+   }
+  },
+  {
+   "metadata": {
     "title": "DLPrevent: {{ message }} on {{ host.name }}",
     "author": "DLPrevent",
     "description": "The LLM guard found something between an AI agent and its model.",
@@ -425,7 +467,10 @@
       "totp_disable",
       "passkey_remove",
       "sso_update",
-      "api_key_create"
+      "api_key_create",
+      "tamper_protection",
+      "agent_maintenance",
+      "agent_release_code"
      ]
     }
    }
@@ -498,7 +543,10 @@
       "guard_profile_delete",
       "connector_update",
       "connector_delete",
-      "siem_update"
+      "siem_update",
+      "tamper_protection",
+      "agent_maintenance",
+      "agent_release_code"
      ]
     }
    },
@@ -603,7 +651,8 @@
             "event.action": [
              "deviation",
              "hard_limit",
-             "denied"
+             "denied",
+             "tamper"
             ]
            }
           },

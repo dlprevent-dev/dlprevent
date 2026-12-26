@@ -362,12 +362,39 @@ pub async fn run() -> Result<()> {
     // (`Restart=always`) starts the new one.
     let restart = Arc::new(tokio::sync::Notify::new());
     let restart_central = restart.clone();
-    tokio::spawn(async move { central_loop(st, alerted, cages_central, restart_central).await });
+    // Before the first report: after a reboot without a network the locks
+    // have to be up all the same.
+    #[cfg(target_os = "linux")]
+    deelpe_core::protect::start(
+        Path::new(crate::protect::DIR),
+        Box::new(crate::protect::Linux),
+    );
+    let stopping = Arc::new(tokio::sync::Notify::new());
+    let stopping_central = stopping.clone();
+    let central = tokio::spawn(async move {
+        central_loop(
+            st,
+            alerted,
+            cages_central,
+            restart_central,
+            stopping_central,
+        )
+        .await
+    });
 
     let result = tokio::select! {
         r = serve(state.clone()) => r,
         _ = shutdown_signal() => {
             tracing::info!("shutting down, saving memory");
+            if deelpe_core::protect::active() {
+                #[cfg(target_os = "linux")]
+                deelpe_core::session::STOPPED_BY_HAND.store(
+                    crate::protect::stopped_by_hand(),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+                stopping.notify_one();
+                let _ = tokio::time::timeout(Duration::from_secs(5), central).await;
+            }
             Ok(())
         }
         _ = restart.notified() => {
@@ -381,6 +408,7 @@ pub async fn run() -> Result<()> {
     save_state(&state).await;
     cages.lock().await.release_all();
     let _ = std::fs::remove_file(SOCKET);
+    deelpe_core::protect::ended();
     result
 }
 
@@ -393,6 +421,7 @@ async fn central_loop(
     alerted: Arc<tokio::sync::Notify>,
     cages: Arc<Mutex<crate::cage::Cages>>,
     restart: Arc<tokio::sync::Notify>,
+    stopping: Arc<tokio::sync::Notify>,
 ) {
     use deelpe::central::{self, CentralConfig, CentralState};
     use deelpe_core::session::Session;
@@ -517,6 +546,8 @@ async fn central_loop(
                     guard: cfg!(target_os = "linux")
                         .then(|| crate::guard::status(Path::new(crate::guard::STATUS), now))
                         .flatten(),
+                    // The session fills it in.
+                    protection: None,
                 }),
                 alerts: central::pending_alerts(s.alerts.alerts(), &mut cstate.sent),
                 // Only the server agent reports groups: on an endpoint
@@ -649,6 +680,10 @@ async fn central_loop(
                 tokio::time::sleep(MIN_REPORT_GAP).await;
                 alerted.notified().await;
             } => {}
+            _ = stopping.notified() => {
+                session.goodbye(cstate.generation).await;
+                return;
+            }
         }
     }
 }
@@ -699,7 +734,7 @@ async fn self_update(
         &slot,
         env!("CARGO_PKG_VERSION"),
     )?;
-    swap(&exe, &bytes)?;
+    deelpe_core::protect::with_files_open(|| swap(&exe, &bytes))?;
     tracing::info!(
         bytes = bytes.len(),
         want = short(want),

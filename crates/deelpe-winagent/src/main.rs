@@ -37,6 +37,8 @@ mod groups;
 /// Whose process raised the alert — on a terminal server, many people's.
 mod procuser;
 #[cfg(windows)]
+mod protect;
+#[cfg(windows)]
 mod quarantine;
 #[cfg(windows)]
 mod rights;
@@ -178,9 +180,24 @@ enum ServiceCmd {
         password_stdin: bool,
     },
     /// Remove the service.
-    Uninstall,
+    Uninstall {
+        /// The device's one-time code from the dashboard, if the agent is
+        /// under tamper protection and not in maintenance.
+        #[arg(long)]
+        code: Option<String>,
+    },
     Start,
-    Stop,
+    Stop {
+        /// See `uninstall`.
+        #[arg(long)]
+        code: Option<String>,
+    },
+    /// Release the tamper protection for half an hour, for example to put a
+    /// new program in place by hand.
+    Unlock {
+        #[arg(long)]
+        code: String,
+    },
     Status,
     /// For the service manager only; do not call by hand.
     #[command(hide = true)]
@@ -309,9 +326,10 @@ fn main() -> anyhow::Result<()> {
                     };
                     service::install(account, pw)
                 }
-                ServiceCmd::Uninstall => service::uninstall(),
+                ServiceCmd::Uninstall { code } => service::uninstall(code.as_deref()),
                 ServiceCmd::Start => service::start(),
-                ServiceCmd::Stop => service::stop(),
+                ServiceCmd::Stop { code } => service::stop(code.as_deref()),
+                ServiceCmd::Unlock { code } => service::unlock(&code),
                 ServiceCmd::Status => service::status(),
                 // Caught above; here only so that clap is complete.
                 ServiceCmd::Run => service::run_dispatcher(),

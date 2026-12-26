@@ -27,8 +27,10 @@
     content_rule_create: 'Content rule created', content_rule_update: 'Content rule changed', content_rule_delete: 'Content rule deleted',
     quarantine_queued: 'Quarantine action queued', quarantine_result: 'Quarantine result',
     binary_upload: 'Agent program uploaded', binary_remove: 'Agent program removed',
+    tamper_protection: 'Tamper protection switched', agent_maintenance: 'Agent released for maintenance', agent_maintenance_end: 'Maintenance ended',
+    agent_release_code: 'Release code shown', agent_release_code_used: 'Agent released with its code',
   };
-  const bad = new Set(['login_failed', 'rule_delete', 'content_rule_delete', 'agent_revoke', 'source_delete', 'user_delete']);
+  const bad = new Set(['login_failed', 'rule_delete', 'content_rule_delete', 'agent_revoke', 'source_delete', 'user_delete', 'agent_release_code_used']);
 
   async function load(append = false) {
     busy = true;

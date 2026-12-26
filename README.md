@@ -322,6 +322,11 @@ kernels and architectures.
   it on its next report, verifies the checksum and restarts into it. One
   device first, or the whole fleet by plan: in a maintenance window, once at
   a set time, right away or by hand. Certificates renew without a new token.
+- **Tamper protection.** Local administrators cannot stop, remove or replace
+  the Windows and Linux agent in passing, a killed one comes back, and
+  tampering becomes an alert. Planned work gets a maintenance window or a
+  one-time code from the dashboard, with a reason in the audit log.
+  [What it does not stop](docs/SERVER.md#what-it-does-not-do).
 - **Several agents at once.** Select what the filter shows and finish the
   learning phase, order an update, revoke or delete for all of them — a
   thousand devices are not managed one row at a time.

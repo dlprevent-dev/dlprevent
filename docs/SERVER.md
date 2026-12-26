@@ -131,8 +131,8 @@ server: [INSTALL.md](INSTALL.md).
 
 The pages carry a heading only; what each one means is here.
 
-**Overview** — the open-alerts count holds denied transfers, hard limits and
-deviations only. New pairs and other observations stay under Alerts → Notices.
+**Overview** — the open-alerts count holds denied transfers, hard limits,
+deviations and tampering with agents only. New pairs and other observations stay under Alerts → Notices.
 
 **Alerts and notices** — alerts are denied transfers (a strict folder, or a
 request the LLM guard refused), hard limits and deviations. Notices are
@@ -618,6 +618,85 @@ replaces the program on **every** Windows and Linux agent. Rollout details, the 
 pre-existing installation needs, and what to do if a new program does not
 come up: [INSTALL.md](INSTALL.md).
 
+## Tamper protection
+
+Off by default. **Agents → Protection → Switch on** applies to every Windows
+and Linux agent from its next report on; an agent has to be on this version
+first. On a protected device a local administrator can no longer do these
+things in passing:
+
+| | Windows | Linux |
+|---|---|---|
+| stop the service | the service does not accept a stop | systemd refuses `stop` and `restart` |
+| disable or delete it | access denied; start type and program path are put back | `disable` and `mask` are undone |
+| kill it | comes back after five seconds, however often | comes back after two seconds, however often |
+| replace or delete the program or the credentials | the files are held open | the files are immutable (`chattr +i`) |
+| uninstall or upgrade it | only with a release | `apt` and `dnf` refuse without a release |
+
+**What becomes an alert** (verdict *Tampering*, in the red counter, the email
+and the SIEM): the agent was killed, or stopped after all; a lock was taken
+off and had to be put back; a program came up that this server did not send;
+the protection state is gone; `uninstall`, `central remove` or a package
+manager was tried without a release, or a wrong code; a Linux agent or a file
+server fell silent without having signed off. Workstations are left out of
+that last one: a closed lid looks the same.
+
+**Not an alert:** a `sc stop`, `Stop-Service` or `systemctl stop` that the
+operating system itself turned down. It never reaches the agent, and it
+changed nothing.
+
+### Releasing a device
+
+Open the device under **Agents** and press **Release…**. Both ways ask for a
+reason and are in the audit log with your name:
+
+- **Maintenance** — from 30 minutes to 24 hours, for a device that is online.
+  It opens with its next report and closes by itself. **End now** closes it early.
+- **One-time code** — for a device without a connection. It works once, for
+  30 minutes, on that one device. There is a new one after it was used, or a
+  day after it was shown. On the device, as administrator or root:
+
+  ```
+  deelpe-winagent service unlock --code <CODE>      # Windows
+  deelpe protection unlock --code <CODE>            # Linux
+  ```
+
+There is no password for the whole fleet on purpose: it would be known to
+everybody after the third uninstall.
+
+Updates **from the dashboard** need no release. Package upgrades, a group
+policy script that replaces the program, and `ansible` do. Revoking an agent,
+or switching the protection off, takes the locks off as well.
+
+### What it does not do
+
+This is a hurdle and an alarm, not a wall. An administrator can become SYSTEM,
+and root is root: whoever knows what they are doing gets the agent off the
+machine. Then the alert, or the silence, is what is left. What really helps is
+not to give users local administrator rights.
+
+- macOS agents are not covered.
+- The browser policies for the upload check are written again at every start
+  of the agent, but not watched in between.
+- A service access list you had set yourself is replaced by the Windows
+  default after a release.
+- The codes are stored readable in the database, because the dashboard has to
+  show them. Whoever can read the database can release devices.
+
+**When the server is gone for good** and no code is at hand:
+
+```bash
+# Linux, as root
+rm -f /run/systemd/system/deelpe.service.d/50-tamper-protection.conf
+systemctl daemon-reload && systemctl stop deelpe
+chattr -i /usr/bin/deelpe /etc/deelpe/central.json
+rm -f /var/lib/deelpe/protection.json
+```
+
+On Windows from a SYSTEM prompt (a scheduled task running as SYSTEM, or
+`psexec -s`): `sc delete deelpe-winagent`, then
+`taskkill /F /IM deelpe-winagent.exe`, then delete both folders.
+
 ## IP reputation: is the destination known bad?
 
 An alert names a destination address. Whether that address is a colleague's
@@ -913,7 +992,7 @@ to the browser, like the AbuseIPDB key.
 Three things trigger an email, each its own switch:
 
 - **Alerts** — forbidden destination, hard limit, deviation from the
-  baseline. The same three the overview counts, so the email says what the
+  baseline, tampering with an agent. The same four the overview counts, so the email says what the
   red number says. A harmless alert that turns into one of them later is
   mailed then.
 - **An agent stops reporting** — no report for *An agent counts as down
@@ -1021,6 +1100,9 @@ are marked *(admin)*. Bodies and responses are JSON.
 | `POST /api/agents/{id}/finish-learning`, `POST /api/agents/finish-learning` | end the learning phase of one agent, or of every endpoint agent still in it *(admin)* |
 | `POST /api/agents/bulk` | `finish_learning`, `update`, `revoke` or `delete` for the agents in `ids` *(admin)* |
 | `POST /api/agents/{id}/update` | order this one agent to fetch the stored program on its next report *(admin)* |
+| `GET`/`PUT /api/protection` | tamper protection on or off: `{"enabled"}` *(admin)* |
+| `POST`/`DELETE /api/agents/{id}/maintenance` | release a protected agent: `{"minutes","reason"}`, 5 to 1440; end it early *(admin)* |
+| `POST /api/agents/{id}/release-code` | its one-time code: `{"reason"}` *(admin)* |
 | `GET /api/release`, `POST /api/release/check`, `POST /api/release/fetch` | the configured release source and what it last saw; look now; download, verify the signature and store *(admin)* |
 | `DELETE /api/agents/{id}`, `DELETE /api/agents/{id}/delete` | revoke certificate; delete the record *(admin)* |
 | `GET /api/sources`, `PUT/DELETE /api/sources/{id}` | syslog sources *(admin)* |

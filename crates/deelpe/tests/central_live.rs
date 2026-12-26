@@ -69,6 +69,7 @@ async fn enroll_and_report() {
             learn_done: vec![],
             log: vec![],
             roaming: None,
+            tamper: Vec::new(),
         })
         .await
         .expect("Bericht");
@@ -94,6 +95,7 @@ async fn enroll_and_report() {
             learn_done: vec![],
             log: vec![],
             roaming: None,
+            tamper: Vec::new(),
         })
         .await
         .unwrap();

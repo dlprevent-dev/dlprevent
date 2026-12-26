@@ -81,7 +81,7 @@ pub async fn apply(session: &Session, want: &str, tries: &mut Updater) -> Result
         "deelpe-winagent.exe",
         env!("CARGO_PKG_VERSION"),
     )?;
-    swap(&exe, &bytes)?;
+    deelpe_core::protect::with_files_open(|| swap(&exe, &bytes))?;
     RESTART.store(true, Ordering::Relaxed);
     info!(
         bytes = bytes.len(),

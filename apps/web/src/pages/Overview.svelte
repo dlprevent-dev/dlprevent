@@ -74,7 +74,7 @@
                     <!-- Wraps, so that the verdict stays in view. -->
                     <div class="finding">{g.what}</div>
                     <div class="cell-2 finding">{g.refused ? 'refused by guard' : 'reported only'} · {g.rules || '–'}</div>
-                  {:else}<div class="ellipsis" style="max-width:180px" title={a.path ?? a.remote}>{a.path ?? a.remote ?? '–'}</div>{/if}
+                  {:else}<div class="ellipsis" style="max-width:180px" title={a.path ?? a.remote ?? a.reason}>{a.path ?? a.remote ?? (a.verdict === 'tamper' ? a.reason : null) ?? '–'}</div>{/if}
                 </td>
                 <!-- The guard judges text: it has no files and no volume. -->
                 <td class="num">{g ? '–' : a.file_count}</td>

@@ -8,6 +8,8 @@ mod daemon;
 mod guard;
 #[cfg(target_os = "linux")]
 mod linux_copy;
+#[cfg(target_os = "linux")]
+mod protect;
 mod ui;
 
 use deelpe::{export, ipc};
@@ -67,6 +69,12 @@ enum Cmd {
         #[command(subcommand)]
         cmd: CentralCmd,
     },
+    /// Tamper protection, switched on and off in the dashboard.
+    #[cfg(target_os = "linux")]
+    Protection {
+        #[command(subcommand)]
+        cmd: ProtectionCmd,
+    },
     /// Learning phase: view and curate the learned pairs (process, target).
     Learn {
         #[command(subcommand)]
@@ -89,7 +97,28 @@ enum CentralCmd {
     /// State of the connection (through the service, no root needed).
     Status,
     /// Remove the connection (root); the service stops reporting.
-    Remove,
+    Remove {
+        /// The device's one-time code from the dashboard, if the agent is
+        /// under tamper protection and not in maintenance.
+        #[arg(long)]
+        code: Option<String>,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Subcommand)]
+enum ProtectionCmd {
+    /// Is the agent protected, and until when is it released (root)?
+    Status,
+    /// Release it for half an hour with the device's code from the dashboard
+    /// (root), for example to upgrade or remove the package.
+    Unlock {
+        #[arg(long)]
+        code: String,
+    },
+    /// For the package scripts: ends with 10 while the agent is protected.
+    #[command(hide = true)]
+    Check,
 }
 
 #[derive(Subcommand)]
@@ -239,6 +268,8 @@ async fn run() -> Result<()> {
                 .map(ui::print_response),
         },
         Cmd::Central { cmd } => central_cmd(cmd).await,
+        #[cfg(target_os = "linux")]
+        Cmd::Protection { cmd } => protection_cmd(cmd),
         Cmd::Learn { cmd } => {
             let req = match cmd {
                 LearnCmd::Status => ipc::Request::LearnStatus,
@@ -288,7 +319,11 @@ async fn central_cmd(cmd: CentralCmd) -> Result<()> {
         CentralCmd::Status => ipc::client(ipc::Request::CentralStatus)
             .await
             .map(ui::print_response),
-        CentralCmd::Remove => {
+        CentralCmd::Remove { code } => {
+            #[cfg(target_os = "linux")]
+            protect::release(code.as_deref())?;
+            #[cfg(not(target_os = "linux"))]
+            let _ = code;
             if CentralConfig::remove()? {
                 // The state file stays: it records which folders came from
                 // the central server. The service releases them on its next
@@ -301,6 +336,51 @@ async fn central_cmd(cmd: CentralCmd) -> Result<()> {
             Ok(())
         }
     }
+}
+
+#[cfg(target_os = "linux")]
+fn protection_cmd(cmd: ProtectionCmd) -> Result<()> {
+    use deelpe_core::protect::{Store, RELEASE_MINS};
+    if !is_root() {
+        bail!("needs root");
+    }
+    match cmd {
+        ProtectionCmd::Status => {
+            let store = Store::load(std::path::Path::new(protect::DIR));
+            let until = [
+                store.unlocked_until,
+                store.protection.as_ref().and_then(|p| p.maintenance_until),
+            ];
+            println!(
+                "{}",
+                match (&store.protection, store.locked(chrono::Utc::now())) {
+                    (None, _) => "not protected".to_string(),
+                    (Some(_), true) => "protected".to_string(),
+                    (Some(_), false) => format!(
+                        "released until {}",
+                        until
+                            .iter()
+                            .flatten()
+                            .max()
+                            .map(|t| t.with_timezone(&chrono::Local).format("%F %R").to_string())
+                            .unwrap_or_default()
+                    ),
+                }
+            );
+        }
+        ProtectionCmd::Unlock { code } => {
+            protect::release(Some(&code))?;
+            println!("released for {RELEASE_MINS} minutes");
+        }
+        ProtectionCmd::Check => {
+            if let Err(e) = protect::release(None) {
+                eprintln!("deelpe: {e:#}");
+                eprintln!("deelpe: with the code: deelpe protection unlock --code <CODE>");
+                std::process::exit(10);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn is_root() -> bool {

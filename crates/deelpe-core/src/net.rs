@@ -10,7 +10,7 @@
 
 use crate::central::{
     AgentKind, EnrollRequest, EnrollResponse, RenewRequest, RenewResponse, Report, ReportResponse,
-    API_VERSION,
+    API_VERSION, REVOKED, UNKNOWN_CERT,
 };
 use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Utc};
@@ -84,6 +84,11 @@ pub struct Client {
     url: String,
 }
 
+/// The central server has revoked this agent, or deleted it after that.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct Revoked(pub String);
+
 impl Client {
     pub fn new(c: &Credentials) -> Result<Self> {
         Self::with_user_agent(c, concat!("deelpe/", env!("CARGO_PKG_VERSION")))
@@ -119,10 +124,18 @@ impl Client {
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            bail!(
+            let text = format!(
                 "central server answers {status}: {}",
                 body.chars().take(200).collect::<String>()
             );
+            // Told apart for the tamper protection: a revoked device has to
+            // let go, or nobody could ever remove the agent from it.
+            if (status == reqwest::StatusCode::FORBIDDEN && body.contains(REVOKED))
+                || (status == reqwest::StatusCode::UNAUTHORIZED && body.contains(UNKNOWN_CERT))
+            {
+                return Err(anyhow::Error::new(Revoked(text)));
+            }
+            bail!(text);
         }
         resp.json().await.context("answer")
     }

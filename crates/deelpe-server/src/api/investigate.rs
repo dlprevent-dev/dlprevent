@@ -76,7 +76,7 @@ const CHECKS: &[(&str, bool, &str)] = &[
 
 /// Severity, worst last, for picking the rows worth a model's attention.
 /// Unknown verdicts weigh nothing.
-const WEIGHT: &str = "coalesce(array_position(ARRAY['learning','known','ok','no_profile','inbound','new','flagged','deviation','hard_limit','denied'], verdict), 0)";
+const WEIGHT: &str = "coalesce(array_position(ARRAY['learning','known','ok','no_profile','inbound','new','flagged','deviation','hard_limit','denied','tamper'], verdict), 0)";
 
 /// A network target, a stick, an upload — anything that left. A copy to
 /// another local folder (`copy to …`) has not left yet.

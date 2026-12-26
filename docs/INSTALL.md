@@ -839,6 +839,9 @@ Delete the retained entry and verify the restored file still exists.
 
 ### Updating
 
+With [tamper protection](SERVER.md#tamper-protection) on, release the device
+in the dashboard first; an update from the dashboard needs no release.
+
 Run this from any directory, not from `C:\Program Files\deelpe` — a shell
 standing in that folder holds it open. `Stop-Service` is used instead of
 `service stop` on purpose: it returns only once the service really is
@@ -866,6 +869,10 @@ Enrollment and state live in `C:\ProgramData\deelpe` and stay. Only if the
 service path changes: `service uninstall`, then `service install`.
 
 ### Uninstalling
+
+Under [tamper protection](SERVER.md#tamper-protection) the device has to be
+released first; without a connection, `service uninstall --code <CODE>` with
+the one-time code from the dashboard replaces the first two lines.
 
 Again from any directory except the install folder itself:
 
@@ -1512,7 +1519,9 @@ After a dashboard update `dpkg -V deelpe` reports `/usr/bin/deelpe` as
 changed, and `dpkg -l` still shows the package's version. Both are expected;
 the next `apt install` of a `.deb` puts the package's file back.
 
-**By hand:**
+**By hand.** With [tamper protection](SERVER.md#tamper-protection) on, `apt`
+and `dnf` refuse an upgrade or a removal until the device is released, in the
+dashboard or with `sudo deelpe protection unlock --code <CODE>`.
 
 ```bash
 sudo apt install ./deelpe_<new>.deb && sudo systemctl restart deelpe
@@ -1671,7 +1680,9 @@ if (-not (Get-Service deelpe-winagent -ErrorAction SilentlyContinue)) {
 ```
 
 The same script also serves as the **update** mechanism: it compares hashes,
-so it is idempotent and can run at every boot.
+so it is idempotent and can run at every boot. Not under
+[tamper protection](SERVER.md#tamper-protection), though: there the program
+cannot be replaced from outside, so update from the dashboard instead.
 
 ### Updating from the dashboard instead
 

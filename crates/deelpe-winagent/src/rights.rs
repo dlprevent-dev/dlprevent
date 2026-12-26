@@ -67,7 +67,7 @@ fn check(st: NTSTATUS, what: &str) -> Result<()> {
 }
 
 /// SID of an account (`CORP\deelpe-svc`, `deelpe-svc`, `DOMAIN\name$`).
-fn account_sid(account: &str) -> Result<(Vec<u8>, String)> {
+pub(crate) fn account_sid(account: &str) -> Result<(Vec<u8>, String)> {
     use windows::Win32::Security::LookupAccountNameW;
     use windows::Win32::Security::SID_NAME_USE;
     let name = wide(account);

@@ -78,7 +78,7 @@ pub const MAX_RECIPIENTS: usize = 20;
 /// window has to survive a restart.
 const LAST_SENT_KEY: &str = "notify_last_sent_at";
 
-pub const ALARM_VERDICTS: &[&str] = &["denied", "hard_limit", "deviation"];
+pub const ALARM_VERDICTS: &[&str] = &["denied", "hard_limit", "deviation", "tamper"];
 
 // ---------- Setup ----------
 
@@ -459,6 +459,7 @@ fn guard<'a>(a: &'a AlertLine) -> Option<Guard<'a>> {
 fn verdict_label(v: &str) -> String {
     match v {
         "inbound" => "Arrived".into(),
+        "tamper" => "Tampering".into(),
         _ => capitalized(&v.replace('_', " ")),
     }
 }
