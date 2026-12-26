@@ -325,7 +325,8 @@ kernels and architectures.
 - **Tamper protection.** Local administrators cannot stop, remove or replace
   the Windows and Linux agent in passing, a killed one comes back, and
   tampering becomes an alert. Planned work gets a maintenance window or a
-  one-time code from the dashboard, with a reason in the audit log.
+  one-time code from the dashboard, with a reason in the audit log. Off by
+  default, agent 0.5.0 or newer.
   [What it does not stop](docs/SERVER.md#what-it-does-not-do).
 - **Several agents at once.** Select what the filter shows and finish the
   learning phase, order an update, revoke or delete for all of them — a

@@ -621,8 +621,8 @@ come up: [INSTALL.md](INSTALL.md).
 ## Tamper protection
 
 Off by default. **Agents → Protection → Switch on** applies to every Windows
-and Linux agent from its next report on; an agent has to be on this version
-first. On a protected device a local administrator can no longer do these
+and Linux agent from its next report on. It needs agent 0.5.0 or newer; older
+agents ignore it. On a protected device a local administrator can no longer do these
 things in passing:
 
 | | Windows | Linux |
@@ -667,7 +667,7 @@ everybody after the third uninstall.
 An agent that came from 0.4.0 or older through the dashboard still has the old
 package registered, and that one does not ask. `dnf remove` is refused all the
 same. `apt remove` ends without an error, but the agent stays, starts at boot
-and reports it. Install the package of this version once to have `apt` refuse.
+and reports it. Install the package of 0.5.0 or newer once to have `apt` refuse.
 
 Updates **from the dashboard** need no release. Package upgrades, a group
 policy script that replaces the program, and `ansible` do. Revoking an agent,
