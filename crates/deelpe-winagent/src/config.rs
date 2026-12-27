@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 
 pub const DIR: &str = r"C:\ProgramData\deelpe";
 pub const CONFIG_PATH: &str = r"C:\ProgramData\deelpe\central.json";
+/// What the tamper protection calls the rules in [`STATE_PATH`].
+const RULES: &str = "the rules in state.json";
 pub const STATE_PATH: &str = r"C:\ProgramData\deelpe\state.json";
 pub const LOG_PATH: &str = r"C:\ProgramData\deelpe\agent.log";
 /// Only on machines reset to their image every night: what it takes to
@@ -298,6 +300,30 @@ impl AgentState {
             .ok()
             .and_then(|r| serde_json::from_str(&r).ok())
             .unwrap_or_default()
+    }
+    /// The rules as they lie on disk, for the tamper protection to compare.
+    /// Read back and not built from `self`: a new version of the agent may
+    /// write the same rules with one more field.
+    pub fn stored_rules() -> String {
+        let state = std::fs::read(STATE_PATH)
+            .ok()
+            .and_then(|raw| serde_json::from_slice::<serde_json::Value>(&raw).ok());
+        state
+            .as_ref()
+            .and_then(|s| s.get("central_config"))
+            .unwrap_or(&serde_json::Value::Null)
+            .to_string()
+    }
+    /// Remember the rules on disk as our own.
+    pub fn keep_rules() {
+        deelpe_core::protect::keep(RULES, &Self::stored_rules());
+    }
+    /// Rules somebody else wrote into the file do not come into force on a
+    /// protected device: reported, and the last ones of our own count.
+    pub fn undo_foreign_rules(&mut self) {
+        if let Some(own) = deelpe_core::protect::foreign(RULES, &Self::stored_rules()) {
+            self.central_config = serde_json::from_str(&own).unwrap_or_default();
+        }
     }
     pub fn save(&self) -> Result<()> {
         write_private(

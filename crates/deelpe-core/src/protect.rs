@@ -24,6 +24,7 @@ use crate::central::{Protection, ProtectionState, Report, TamperEvent, TamperKin
 use anyhow::{bail, Context, Result};
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock};
@@ -126,6 +127,8 @@ pub struct Store {
     /// Set while the agent runs, cleared when it signs off: still there at
     /// the next start on the same boot means it was killed.
     running: Option<String>,
+    /// What the agent itself wrote last, by name; see [`Protect::foreign`].
+    kept: BTreeMap<String, String>,
     events: Vec<TamperEvent>,
 }
 
@@ -155,8 +158,8 @@ pub struct Protect {
     in_place: bool,
     errors: Vec<String>,
     signed_off: bool,
-    /// Last event for an attempt without a code, and with a wrong one.
-    last_request: [Option<DateTime<Utc>>; 2],
+    /// Last event of each kind of attempt.
+    last_attempt: HashMap<&'static str, DateTime<Utc>>,
 }
 
 impl Protect {
@@ -174,7 +177,7 @@ impl Protect {
             in_place: false,
             errors: Vec::new(),
             signed_off: false,
-            last_request: [None; 2],
+            last_attempt: HashMap::new(),
         };
         if killed {
             p.event(
@@ -298,29 +301,79 @@ impl Protect {
             );
             return;
         }
-        // One event of a kind a minute: a loop on the device must not fill the
-        // list.
-        let without = normal(&code).is_empty();
-        let last = &mut self.last_request[usize::from(!without)];
-        if last.is_some_and(|t| now - t < Duration::seconds(60) && now >= t) {
-            return;
-        }
-        *last = Some(now);
-        if without {
-            self.event(
+        if normal(&code).is_empty() {
+            self.attempt(
+                "release",
                 TamperKind::Refused,
                 "somebody tried to stop or remove the agent without a release",
-                None,
                 now,
             );
         } else {
-            self.event(
+            self.attempt(
+                "code",
                 TamperKind::WrongCode,
                 "somebody tried to release the agent with a wrong code",
-                None,
                 now,
             );
         }
+    }
+
+    /// One event of a sort a minute: a loop on the device must not fill the
+    /// list.
+    fn attempt(&mut self, sort: &'static str, kind: TamperKind, detail: &str, now: DateTime<Utc>) {
+        let last = self.last_attempt.get(sort);
+        if last.is_some_and(|t| now - *t < Duration::seconds(60) && now >= *t) {
+            return;
+        }
+        self.last_attempt.insert(sort, now);
+        self.event(kind, detail, None, now);
+    }
+
+    fn refuse(
+        &mut self,
+        sort: &'static str,
+        kind: TamperKind,
+        detail: &str,
+        now: DateTime<Utc>,
+    ) -> bool {
+        if !self.store.locked(now) {
+            return false;
+        }
+        let before = self.store.events.len();
+        self.attempt(sort, kind, detail, now);
+        if before != self.store.events.len() {
+            self.save();
+        }
+        true
+    }
+
+    fn keep(&mut self, name: &str, content: &str) {
+        if self.store.kept.get(name).is_some_and(|k| k == content) {
+            return;
+        }
+        self.store.kept.insert(name.into(), content.into());
+        if self.store.protection.is_some() {
+            self.save();
+        }
+    }
+
+    /// Does `found` differ from what the agent wrote itself? Then that is an
+    /// event, and the answer is what it wrote. While the device is released,
+    /// what is found counts from now on.
+    fn foreign(&mut self, name: &str, found: &str, now: DateTime<Utc>) -> Option<String> {
+        let kept = self.store.kept.get(name).filter(|k| *k != found).cloned();
+        let Some(kept) = kept.filter(|_| self.store.locked(now)) else {
+            self.keep(name, found);
+            return None;
+        };
+        self.event(
+            TamperKind::Changed,
+            &format!("{name} changed on the device, not by the agent"),
+            None,
+            now,
+        );
+        self.save();
+        Some(kept)
     }
 
     #[cfg_attr(not(feature = "net"), allow(dead_code))]
@@ -333,7 +386,9 @@ impl Protect {
             .cloned()
             .collect();
         if let (Some(status), Some(_)) = (&mut report.status, &self.store.protection) {
-            status.protection = Some(if !self.in_place {
+            // Not `in_place`: that is off for a moment whenever the agent
+            // writes one of its own files.
+            status.protection = Some(if !self.store.locked(Utc::now()) {
                 ProtectionState::Open
             } else if self.errors.is_empty() {
                 ProtectionState::Locked
@@ -468,6 +523,32 @@ pub fn with_files_open<T>(change: impl FnOnce() -> T) -> T {
         p.in_place = false;
     }
     change()
+}
+
+/// Protected and not released?
+pub fn locked() -> bool {
+    current().is_some_and(|p| p.store.locked(Utc::now()))
+}
+
+/// Somebody wants something that needs a release. `true`: there is none, so do
+/// not do it; it has been reported.
+pub fn refuse(sort: &'static str, detail: &str) -> bool {
+    // `Changed`, because the central server shows its detail.
+    current().is_some_and(|mut p| p.refuse(sort, TamperKind::Changed, detail, Utc::now()))
+}
+
+/// Remember what the agent has just written itself.
+pub fn keep(name: &str, content: &str) {
+    if let Some(mut p) = current() {
+        p.keep(name, content);
+    }
+}
+
+/// Compare what is there with what the agent wrote last. `Some`: somebody else
+/// changed it on a protected device; it has been reported, and this is what to
+/// put back.
+pub fn foreign(name: &str, found: &str) -> Option<String> {
+    current()?.foreign(name, found, Utc::now())
 }
 
 // ---------- For the command line ----------
@@ -685,6 +766,47 @@ mod tests {
         seen.lock().unwrap().missing = vec!["service".into()];
         p.tick(now, true);
         assert_eq!(kinds(&p), [TamperKind::Changed]);
+    }
+
+    #[test]
+    fn a_foreign_change_is_reported_and_the_own_one_comes_back() {
+        let (dir, seen, now) = setup();
+        let mut p = agent(&dir, &seen, now);
+        // Not protected: whatever is there counts.
+        assert_eq!(p.foreign("rules", "a", now), None);
+        assert_eq!(p.foreign("rules", "b", now), None);
+        let mut w = word("A");
+        p.settle(&Report::default(), Some(&w), now);
+        assert_eq!(p.foreign("rules", "b", now), None);
+        assert!(p.store.events.is_empty());
+        drop(p);
+        // Killed, and the file edited before the restart.
+        let mut p = agent(&dir, &seen, now);
+        assert_eq!(p.foreign("rules", "evil", now).as_deref(), Some("b"));
+        assert_eq!(p.foreign("rules", "", now).as_deref(), Some("b"), "deleted");
+        assert_eq!(kinds(&p)[..2], [TamperKind::Killed, TamperKind::Changed]);
+        // The agent's own change, and one during maintenance.
+        let n = kinds(&p).len();
+        p.keep("rules", "c");
+        assert_eq!(p.foreign("rules", "c", now), None);
+        w.maintenance_until = Some(now + Duration::minutes(5));
+        p.settle(&Report::default(), Some(&w), now);
+        assert_eq!(p.foreign("rules", "d", now), None);
+        assert_eq!(p.foreign("rules", "d", now + Duration::hours(1)), None);
+        assert_eq!(kinds(&p).len(), n);
+    }
+
+    #[test]
+    fn an_attempt_is_refused_only_while_locked_and_told_once_a_minute() {
+        let (dir, seen, now) = setup();
+        let mut p = agent(&dir, &seen, now);
+        let try_it = |p: &mut Protect, at| p.refuse("rules", TamperKind::Changed, "x", at);
+        assert!(!try_it(&mut p, now));
+        p.settle(&Report::default(), Some(&word("A")), now);
+        assert!(try_it(&mut p, now) && try_it(&mut p, now));
+        assert_eq!(kinds(&p).len(), 1);
+        assert!(try_it(&mut p, now + Duration::seconds(61)));
+        assert_eq!(kinds(&p).len(), 2);
     }
 
     /// Both ends may be older or newer than the other.

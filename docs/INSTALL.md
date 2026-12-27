@@ -1440,7 +1440,8 @@ local entries under `guarded`. A refusal by any matching guard wins,
 including duplicate and nested paths. Disabling or removing a central
 rule only removes its own restriction. A temporary outage keeps the last
 policy. Removing enrollment releases central entries. Local edits go in
-`/etc/deelpe/config.json` and require a service restart:
+`/etc/deelpe/config.json` and require a service restart (and, under tamper
+protection, a [release](SERVER.md#releasing-a-device) first):
 
 ```json
 "guarded": [{ "path": "/root/.ssh", "processes": ["/usr/local/lib/hermes-agent/"] }]

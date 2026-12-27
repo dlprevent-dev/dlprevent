@@ -73,6 +73,32 @@ impl Request {
     }
 }
 
+impl Request {
+    /// Makes the agent see or report less. Under tamper protection that needs a
+    /// release, root or not.
+    pub fn weakens(&self) -> bool {
+        match self {
+            Request::WatchRemove(_)
+            | Request::IgnoreAdd(_)
+            | Request::LearnConfirm
+            | Request::LearnRemember(_)
+            | Request::LearnRestart => true,
+            Request::WatchAdd(_)
+            | Request::IgnoreRemove(_)
+            | Request::LearnForget(_)
+            | Request::LearnFlag(_)
+            | Request::WatchList
+            | Request::Alerts
+            | Request::AlertsAll
+            | Request::Show(_)
+            | Request::Status
+            | Request::IgnoreList
+            | Request::LearnStatus
+            | Request::CentralStatus => false,
+        }
+    }
+}
+
 /// State of a sensor. `error` is set when it has stopped.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SensorState {

@@ -36,6 +36,7 @@ pub async fn enroll(b: &Bootstrap, hostname: &str) -> Result<CentralConfig> {
     let roaming = e.roaming.take();
     let cfg = CentralConfig::from_enrolled(e, AgentKind::WindowsClient, hostname);
     AgentState::from_roaming(roaming, chrono::Utc::now()).save()?;
+    AgentState::keep_rules();
     cfg.save()?;
     Ok(cfg)
 }

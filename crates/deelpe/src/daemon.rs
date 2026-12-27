@@ -26,14 +26,14 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, Mutex};
 
-const CONFIG: &str = "/etc/deelpe/config.json";
+pub(crate) const CONFIG: &str = "/etc/deelpe/config.json";
 const ALERT_LOG: &str = "/var/lib/deelpe/alerts.jsonl";
 const STATE: &str = "/var/lib/deelpe/state.json";
 const CHANGES: &str = "/var/lib/deelpe/changes.log";
 /// The service's running log. The central server gets it line by line with
 /// the reports too — see `deelpe_core::agentlog`.
 pub const LOG: &str = "/var/lib/deelpe/agent.log";
-const LEARNED: &str = "/var/lib/deelpe/learned.json";
+pub(crate) const LEARNED: &str = "/var/lib/deelpe/learned.json";
 /// The table in the app and the CLI shows no more than this; `AlertsAll`
 /// delivers everything. 500 instead of 50, so one loud source does not
 /// crowd the others out.
@@ -100,6 +100,7 @@ impl Integrity {
     /// about this file is settled.
     fn written(&mut self, path: &str) {
         self.set(path, sha256_file(path));
+        deelpe_core::protect::keep(path, &fingerprint(path));
         let name = file_name(path);
         self.warnings.retain(|w| !w.starts_with(&name));
     }
@@ -143,6 +144,32 @@ fn sha256_file(path: &str) -> String {
     }
 }
 
+/// What the tamper protection compares: the configuration itself, so that it
+/// can be put back, and of the learned pairs, which can be many, the checksum.
+fn fingerprint(path: &str) -> String {
+    if path == CONFIG {
+        std::fs::read_to_string(path).unwrap_or_default()
+    } else {
+        sha256_file(path)
+    }
+}
+
+/// Under tamper protection a configuration somebody else wrote is reported and
+/// replaced by the last one of our own.
+fn put_back_config() {
+    let Some(own) = deelpe_core::protect::foreign(CONFIG, &fingerprint(CONFIG)) else {
+        return;
+    };
+    let res = deelpe_core::protect::with_files_open(|| match own.as_str() {
+        "" => std::fs::remove_file(CONFIG).map_err(anyhow::Error::from),
+        own => write_private(CONFIG, own.as_bytes()),
+    });
+    match res {
+        Ok(()) => record_line(&format!("PUT_BACK {CONFIG}")),
+        Err(e) => tracing::error!("{CONFIG} not put back: {e:#}"),
+    }
+}
+
 /// The correlator's memory on disk, with an ID for the current boot:
 /// PID-bound parts only hold as long as no PIDs have been handed out
 /// again.
@@ -155,6 +182,21 @@ struct StateFile {
 }
 
 pub async fn run() -> Result<()> {
+    // First of all: after a reboot without a network the locks have to be up
+    // all the same, and a configuration changed while the service was down
+    // must not come into force.
+    #[cfg(target_os = "linux")]
+    deelpe_core::protect::start(
+        Path::new(crate::protect::DIR),
+        Box::new(crate::protect::Linux),
+    );
+    put_back_config();
+    // Not to be put back, the memory is gone; but reported.
+    if deelpe_core::protect::foreign(LEARNED, &fingerprint(LEARNED)).is_some() {
+        deelpe_core::protect::keep(LEARNED, &fingerprint(LEARNED));
+    }
+    #[cfg(target_os = "linux")]
+    crate::protect::watch_stop_attempts();
     let cfg = Config::load(Path::new(CONFIG))?;
     tighten(Path::new(CONFIG));
     tracing::info!(
@@ -329,6 +371,11 @@ pub async fn run() -> Result<()> {
             save_learner(&st).await;
             {
                 let mut s = st.lock().await;
+                put_back_config();
+                // What the service has in memory goes back over it.
+                if deelpe_core::protect::foreign(LEARNED, &fingerprint(LEARNED)).is_some() {
+                    s.learn_dirty = true;
+                }
                 let mut i = std::mem::take(&mut s.integrity);
                 i.check(CONFIG);
                 i.check(LEARNED);
@@ -362,13 +409,6 @@ pub async fn run() -> Result<()> {
     // (`Restart=always`) starts the new one.
     let restart = Arc::new(tokio::sync::Notify::new());
     let restart_central = restart.clone();
-    // Before the first report: after a reboot without a network the locks
-    // have to be up all the same.
-    #[cfg(target_os = "linux")]
-    deelpe_core::protect::start(
-        Path::new(crate::protect::DIR),
-        Box::new(crate::protect::Linux),
-    );
     let stopping = Arc::new(tokio::sync::Notify::new());
     let stopping_central = stopping.clone();
     let central = tokio::spawn(async move {
@@ -1022,6 +1062,20 @@ async fn handle(state: &Mutex<State>, req: Request, uid: Option<u32>) -> Respons
         return Response::Err(NEEDS_ROOT.into());
     }
     let text = format!("{req:?}");
+    if req.weakens()
+        && deelpe_core::protect::refuse(
+            "command",
+            &format!(
+                "somebody tried to weaken the protection on the device; it was refused: {text}"
+            ),
+        )
+    {
+        return Response::Err(
+            "this agent is under tamper protection. Release it first, or make the change in the \
+             dashboard. This attempt is reported."
+                .into(),
+        );
+    }
     let resp = apply(&mut st, req);
     if mutating && matches!(resp, Response::Ok(_)) {
         record_change(&text);
@@ -1204,7 +1258,7 @@ fn group_id(name: &str) -> Option<u32> {
 fn update_config(st: &mut State, f: impl FnOnce(&mut Config)) -> Result<()> {
     let mut cfg = st.corr.config().clone();
     f(&mut cfg);
-    cfg.save(Path::new(CONFIG))?;
+    deelpe_core::protect::with_files_open(|| cfg.save(Path::new(CONFIG)))?;
     st.corr.set_config(cfg);
     arm_sensors(st.corr.config());
     st.integrity.written(CONFIG);
@@ -1237,7 +1291,9 @@ fn arm_sensors(cfg: &Config) {
 
 /// Tighten an existing file to 0600 (older versions wrote 0644).
 fn tighten(path: &Path) {
-    if path.exists() {
+    // An immutable file refuses even the mode it already has.
+    let loose = |m: std::fs::Metadata| m.permissions().mode() & 0o777 != 0o600;
+    if std::fs::metadata(path).is_ok_and(loose) {
         if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
             tracing::warn!("{}: permissions not set: {e}", path.display());
         }
@@ -1283,9 +1339,9 @@ async fn save_learner(st: &Mutex<State>) {
         s.learn_dirty = false;
         serde_json::to_string(&s.learner)
     };
-    let res = json
-        .map_err(anyhow::Error::from)
-        .and_then(|j| write_private(LEARNED, j.as_bytes()));
+    let res = json.map_err(anyhow::Error::from).and_then(|j| {
+        deelpe_core::protect::with_files_open(|| write_private(LEARNED, j.as_bytes()))
+    });
     match res {
         Err(e) => tracing::error!("learned data not saved: {e:#}"),
         Ok(()) => {
