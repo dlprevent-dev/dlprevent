@@ -650,8 +650,9 @@ an alert all the same, at most one a minute:
 
 - **Linux**: any `systemctl stop` or `restart` of the agent. A program
   that talks to systemd without `systemctl` is refused, but not reported.
-- **Windows workstations**: `sc stop`, `Stop-Service` and the like, with the
-  account. For this the agent switches on success auditing for *Handle
+- **Windows workstations**: `sc stop`, `Stop-Service` and `Restart-Service`,
+  with the account. `net stop` and WMI look first, see that the service cannot
+  be stopped and do not try, so there is nothing to report. For this the agent switches on success auditing for *Handle
   Manipulation* and *Other Object Access Events*, which stay on after the
   protection is switched off. A group policy that sets them back wins until the
   agent's next look, a minute later.
