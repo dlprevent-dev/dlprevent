@@ -185,6 +185,9 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
         Box::new(cfg.clone()),
     )?;
     let mut st = AgentState::load();
+    st.undo_foreign_rules();
+    #[cfg(windows)]
+    crate::protect::watch_stop_attempts();
     // An older client could have cached this generation without the
     // workstation action. Request a complete policy once on startup.
     let mut need_policy = true;
@@ -750,8 +753,9 @@ fn remember(st: &mut AgentState, s: &State) {
     st.reported_endpoint_alerts = s.reported.clone();
     st.next_alert_id = s.corr.next_id();
     st.learner = Some(s.learner.clone());
-    if let Err(e) = st.save() {
-        warn!("saving state: {e:#}");
+    match st.save() {
+        Ok(()) => AgentState::keep_rules(),
+        Err(e) => warn!("saving state: {e:#}"),
     }
 }
 

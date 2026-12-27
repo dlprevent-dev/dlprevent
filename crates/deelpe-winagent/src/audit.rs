@@ -23,6 +23,14 @@ pub const SUB_FILE_SYSTEM: &str = "{0CCE921D-69AE-11D9-BED3-505054503030}";
 /// yields 5140 per share connection; that was the mistake in the planning.
 pub const SUB_DETAILED_FILE_SHARE: &str = "{0CCE9244-69AE-11D9-BED3-505054503030}";
 
+/// Both together let the service manager log who opens a service, and what for
+/// (4656); one alone logs nothing (measured on Windows 11, 2026-12-27).
+#[cfg(windows)]
+pub const SUBS_SERVICE_OPENED: [&str; 2] = [
+    "{0CCE9223-69AE-11D9-BED3-505054503030}", // Handle Manipulation
+    "{0CCE9227-69AE-11D9-BED3-505054503030}", // Other Object Access Events
+];
+
 /// The constants above are written as text because that way they stay
 /// readable in the self-check and in error messages as well.
 #[cfg(windows)]
@@ -54,12 +62,17 @@ fn policy_bits(subs: &[&str]) -> Result<Vec<u32>> {
 /// it is already set, nothing happens.
 #[cfg(windows)]
 pub fn ensure_policy() -> Result<()> {
+    audit_success(&[SUB_FILE_SYSTEM, SUB_DETAILED_FILE_SHARE])
+}
+
+/// Switch success auditing on for these subcategories; what is on stays on.
+#[cfg(windows)]
+pub fn audit_success(subs: &[&str]) -> Result<()> {
     use windows::Win32::Security::Authentication::Identity::{
         AuditSetSystemPolicy, AUDIT_POLICY_INFORMATION, POLICY_AUDIT_EVENT_SUCCESS,
     };
     enable_security_privilege().context("SeSecurityPrivilege")?;
-    let subs = [SUB_FILE_SYSTEM, SUB_DETAILED_FILE_SHARE];
-    let bits = policy_bits(&subs)?;
+    let bits = policy_bits(subs)?;
     let todo: Vec<AUDIT_POLICY_INFORMATION> = subs
         .iter()
         .zip(bits.iter())
@@ -221,7 +234,7 @@ pub fn has_sacl(path: &str) -> bool {
 /// Switch `SeSecurityPrivilege` on in our own token; without it nobody may
 /// read or write a SACL, not even an administrator.
 #[cfg(windows)]
-fn enable_security_privilege() -> Result<()> {
+pub(crate) fn enable_security_privilege() -> Result<()> {
     use windows::core::w;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, LUID};
     use windows::Win32::Security::{

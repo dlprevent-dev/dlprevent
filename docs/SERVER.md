@@ -632,18 +632,30 @@ things in passing:
 | kill it | comes back after five seconds, however often | comes back after two seconds, however often |
 | replace or delete the program or the credentials | the files are held open | the files are immutable (`chattr +i`), the unit file too |
 | uninstall or upgrade it | only with a release | `apt` and `dnf` refuse without a release |
+| change the rules on the device | rules changed in `state.json` do not come into force; the last good ones do, also offline | `config.json` and `learned.json` are immutable, and a changed `config.json` is put back |
+| weaken it with a command | – | `deelpe watch remove`, `ignore add`, `learn confirm`, `learn remember` and `learn restart` are refused |
 
 **What becomes an alert** (verdict *Tampering*, in the red counter, the email
 and the SIEM): the agent was killed, or stopped after all; a lock was taken
 off and had to be put back; a program came up that this server did not send;
-the protection state is gone; `uninstall`, `central remove` or a package
+the protection state is gone; the rules or the learned pairs were changed on
+the device; a command that would weaken it was refused; `uninstall`, `central remove` or a package
 manager was tried without a release, or a wrong code; a Linux agent or a file
 server fell silent without having signed off. Workstations are left out of
 that last one: a closed lid looks the same.
 
-**Not an alert:** a `sc stop`, `Stop-Service` or `systemctl stop` that the
-operating system itself turned down. It never reaches the agent, and it
-changed nothing.
+**A stop that the operating system turns down** never reaches the agent. It is
+an alert all the same, at most one a minute:
+
+- **Linux**: any `systemctl stop` or `restart` of the agent. A program
+  that talks to systemd without `systemctl` is refused, but not reported.
+- **Windows workstations**: `sc stop`, `Stop-Service` and the like, with the
+  account. For this the agent switches on success auditing for *Handle
+  Manipulation* and *Other Object Access Events*, which stay on after the
+  protection is switched off. A group policy that sets them back wins until the
+  agent's next look, a minute later.
+- **Windows file servers**: refused, but not reported. That auditing would log
+  every handle to an audited share and push the real accesses out of the log.
 
 ### Releasing a device
 
@@ -681,6 +693,10 @@ machine. Then the alert, or the silence, is what is left. What really helps is
 not to give users local administrator rights.
 
 - macOS agents are not covered.
+- Local settings in `/etc/deelpe/config.json` (such as `guarded`) can be edited
+  only during a release, with a restart of the service before it ends.
+- What was learned on Windows is not compared. Alerts that wait for the server
+  can still be deleted on the device.
 - The browser policies for the upload check are written again at every start
   of the agent, but not watched in between.
 - A service access list you had set yourself is replaced by the Windows
@@ -694,7 +710,7 @@ not to give users local administrator rights.
 # Linux, as root
 rm -f /run/systemd/system/deelpe.service.d/50-tamper-protection.conf
 systemctl daemon-reload && systemctl stop deelpe
-chattr -i /usr/bin/deelpe /etc/deelpe/central.json /usr/lib/systemd/system/deelpe.service
+chattr -i /usr/bin/deelpe /etc/deelpe/*.json /var/lib/deelpe/learned.json /usr/lib/systemd/system/deelpe.service
 rm -f /var/lib/deelpe/protection.json
 ```
 

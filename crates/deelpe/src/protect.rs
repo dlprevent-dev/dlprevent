@@ -8,8 +8,8 @@
 //!    under `/run`: gone after a reboot, and the service writes it again at
 //!    every start.
 //! 2. `disable` and `mask` are taken back.
-//! 3. The program, the credentials and the unit file are immutable
-//!    (`chattr +i`).
+//! 3. The program, the credentials, the configuration, the learned pairs and
+//!    the unit file are immutable (`chattr +i`).
 //!
 //! root can take off all of it. What is left then is the event in the
 //! dashboard.
@@ -133,8 +133,9 @@ fn files() -> Vec<PathBuf> {
     // /dev/null and no file.
     files.extend(
         UNIT_FILES
-            .map(PathBuf::from)
             .into_iter()
+            .chain([crate::daemon::CONFIG, crate::daemon::LEARNED])
+            .map(PathBuf::from)
             .filter(|p| p.is_file()),
     );
     files
@@ -203,6 +204,122 @@ impl Platform for Linux {
     }
 }
 
+/// Is this command line one that asks systemd to stop or restart us?
+/// `disable`, `mask` and `kill` are left out: they work, and what comes of
+/// them is reported anyway.
+fn asks_to_stop(args: &[&str]) -> bool {
+    const VERBS: [&str; 7] = [
+        "stop",
+        "restart",
+        "try-restart",
+        "condrestart",
+        "reload-or-restart",
+        "try-reload-or-restart",
+        "force-reload",
+    ];
+    let mut words = args.iter().skip(1).filter(|a| !a.starts_with('-'));
+    // An option's value may come before the verb (`-t service stop deelpe`).
+    words.any(|w| VERBS.contains(w)) && words.any(|w| [UNIT, "deelpe"].contains(w))
+}
+
+/// Tell the dashboard about a `systemctl stop` too. systemd turns it down
+/// itself and tells nobody, so look at who starts `systemctl`: the kernel says
+/// so for this one file (`FAN_OPEN_EXEC`), and the command line is in `/proc`.
+///
+/// ponytail: sees `systemctl`, not a program that talks to systemd itself (or
+/// a renamed copy). It is refused all the same.
+pub fn watch_stop_attempts() {
+    std::thread::spawn(|| {
+        if let Err(e) = stop_attempts() {
+            tracing::warn!("attempts to stop the service will not be reported: {e:#}");
+        }
+    });
+}
+
+fn stop_attempts() -> Result<()> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    let os = std::io::Error::last_os_error;
+    let raw = unsafe {
+        libc::fanotify_init(
+            libc::FAN_CLASS_NOTIF | libc::FAN_CLOEXEC,
+            (libc::O_RDONLY | libc::O_LARGEFILE | libc::O_CLOEXEC) as u32,
+        )
+    };
+    if raw < 0 {
+        return Err(os()).context("fanotify_init");
+    }
+    let fan = unsafe { OwnedFd::from_raw_fd(raw) };
+    // Aligned for the event header.
+    let mut buf = [0u64; 512];
+    loop {
+        // Again every minute: a systemd update puts a new file there.
+        let rc = unsafe {
+            libc::fanotify_mark(
+                fan.as_raw_fd(),
+                libc::FAN_MARK_ADD,
+                libc::FAN_OPEN_EXEC,
+                libc::AT_FDCWD,
+                c"/usr/bin/systemctl".as_ptr(),
+            )
+        };
+        if rc < 0 {
+            return Err(os()).context("/usr/bin/systemctl");
+        }
+        let mut poll = libc::pollfd {
+            fd: fan.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        if unsafe { libc::poll(&mut poll, 1, 60_000) } <= 0 {
+            continue;
+        }
+        let size = std::mem::size_of_val(&buf);
+        let n = unsafe { libc::read(fan.as_raw_fd(), buf.as_mut_ptr().cast(), size) };
+        let mut left = usize::try_from(n).unwrap_or(0);
+        let mut at = buf.as_ptr().cast::<u8>();
+        while left >= std::mem::size_of::<libc::fanotify_event_metadata>() {
+            // SAFETY: the kernel wrote whole events into the aligned buffer.
+            let ev = unsafe { &*at.cast::<libc::fanotify_event_metadata>() };
+            let len = ev.event_len as usize;
+            if len == 0 || len > left {
+                break;
+            }
+            if ev.fd >= 0 {
+                drop(unsafe { OwnedFd::from_raw_fd(ev.fd) });
+            }
+            started(ev.pid);
+            left -= len;
+            at = unsafe { at.add(len) };
+        }
+    }
+}
+
+/// The kernel tells before the new program is in place; until then `/proc`
+/// still shows the shell. It takes well under a millisecond, and `systemctl`
+/// itself several.
+fn started(pid: i32) {
+    for _ in 0..50 {
+        let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
+            return;
+        };
+        let text = String::from_utf8_lossy(&raw);
+        let args: Vec<&str> = text.split_terminator('\0').collect();
+        if args.first().is_some_and(|a| a.ends_with("systemctl")) {
+            if asks_to_stop(&args) {
+                deelpe_core::protect::refuse(
+                    "systemctl",
+                    &format!(
+                        "somebody tried to stop the agent; it was refused: {}",
+                        args.join(" ")
+                    ),
+                );
+            }
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_micros(200));
+    }
+}
+
 /// Did SIGTERM come from a machine that is going down, or from a person?
 pub fn stopped_by_hand() -> bool {
     // The exit code says "not running" for "stopping" too, so read the word.
@@ -232,5 +349,27 @@ mod tests {
             }
         );
         assert_eq!(parse_unit(""), Unit::default());
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::asks_to_stop;
+
+    #[test]
+    fn only_a_stop_of_this_service_counts() {
+        let ask = |s: &str| asks_to_stop(&s.split(' ').collect::<Vec<_>>());
+        assert!(ask("systemctl stop deelpe"));
+        assert!(ask(
+            "/usr/bin/systemctl --no-block restart sshd deelpe.service"
+        ));
+        assert!(ask("systemctl -t service stop deelpe"));
+        assert!(!ask("systemctl stop sshd"));
+        assert!(!ask("systemctl status deelpe"));
+        assert!(!ask("systemctl stop deelpe-guard"));
+        assert!(!ask(
+            "systemctl show -p RefuseManualStop,UnitFileState deelpe.service"
+        ));
+        assert!(!ask("systemctl enable deelpe.service"));
     }
 }

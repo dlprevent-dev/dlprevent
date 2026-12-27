@@ -29,7 +29,10 @@ use windows::Win32::Security::Authorization::{
     ConvertSecurityDescriptorToStringSecurityDescriptorW,
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
-use windows::Win32::Security::{DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR};
+use windows::Win32::Security::{
+    DACL_SECURITY_INFORMATION, OBJECT_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    SACL_SECURITY_INFORMATION,
+};
 use windows::Win32::System::Services::{
     ChangeServiceConfigW, CloseServiceHandle, OpenSCManagerW, OpenServiceW,
     QueryServiceObjectSecurity, SetServiceObjectSecurity, ENUM_SERVICE_TYPE, SC_HANDLE,
@@ -117,7 +120,11 @@ fn access_list() -> Result<String> {
 }
 
 fn set_access_list(sddl: &str) -> Result<()> {
-    let svc = open(WRITE_DAC)?;
+    set_security(WRITE_DAC, DACL_SECURITY_INFORMATION, sddl)
+}
+
+fn set_security(access: u32, what: OBJECT_SECURITY_INFORMATION, sddl: &str) -> Result<()> {
+    let svc = open(access)?;
     let text = HSTRING::from(sddl);
     let mut psd = PSECURITY_DESCRIPTOR::default();
     unsafe {
@@ -127,10 +134,60 @@ fn set_access_list(sddl: &str) -> Result<()> {
             &mut psd,
             None,
         )?;
-        let out = SetServiceObjectSecurity(svc.0, DACL_SECURITY_INFORMATION, psd);
+        let out = SetServiceObjectSecurity(svc.0, what, psd);
         let _ = LocalFree(Some(HLOCAL(psd.0)));
         out.context("changing the service's access list")
     }
+}
+
+/// Report a `sc stop` too. The service manager turns it down before it reaches
+/// us, but the security log can say who opened the service to stop it.
+///
+/// Workstations only: "Handle Manipulation" also logs every handle to a folder
+/// with an audit entry, and on a file server those are the shares.
+///
+/// ponytail: the audit policy stays on after a release or a switch-off, like
+/// the file server's own. Remember what was off before if that bothers anybody.
+pub fn watch_stop_attempts() {
+    std::thread::spawn(|| {
+        while !deelpe_core::protect::locked() {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        }
+        let out = audit_stops().and_then(|()| {
+            crate::evtlog::follow(
+                &format!("*[System[(EventID=4656)] and EventData[Data[@Name='ObjectName']='{SERVICE_NAME}']]"),
+                |e| {
+                    if let Some(who) = crate::evtlog::wants_to_stop(e, SERVICE_NAME) {
+                        deelpe_core::protect::refuse(
+                            "stop",
+                            &format!("{who} tried to stop the agent; it was refused"),
+                        );
+                    }
+                },
+                // A group policy may have set it back.
+                || {
+                    if deelpe_core::protect::locked() {
+                        let _ = crate::audit::audit_success(&crate::audit::SUBS_SERVICE_OPENED);
+                    }
+                },
+            )
+        });
+        if let Err(e) = out {
+            tracing::warn!("attempts to stop the service will not be reported: {e:#}");
+        }
+    });
+}
+
+fn audit_stops() -> Result<()> {
+    const ACCESS_SYSTEM_SECURITY: u32 = 0x0100_0000;
+    crate::audit::audit_success(&crate::audit::SUBS_SERVICE_OPENED)?;
+    // Windows' default, plus: whoever gets a handle for stopping.
+    set_security(
+        ACCESS_SYSTEM_SECURITY,
+        SACL_SECURITY_INFORMATION,
+        &format!("S:(AU;FA;{FULL};;;WD)(AU;SA;WP;;;WD)"),
+    )
+    .context("audit entry on the service")
 }
 
 /// Give a dedicated service account the right to lock and release its own

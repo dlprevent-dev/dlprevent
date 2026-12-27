@@ -48,8 +48,7 @@ pub fn read_since(_after: u64, _limit: usize) -> Result<Vec<RawEvent>> {
 pub fn read_since(after: u64, limit: usize) -> Result<Vec<RawEvent>> {
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::System::EventLog::{
-        EvtClose, EvtNext, EvtQuery, EvtQueryChannelPath, EvtQueryForwardDirection, EvtRender,
-        EvtRenderEventXml, EVT_HANDLE,
+        EvtClose, EvtQuery, EvtQueryChannelPath, EvtQueryForwardDirection,
     };
 
     let query = format!("*[System[(EventID=4663 or EventID=5145) and (EventRecordID>{after})]]");
@@ -61,6 +60,20 @@ pub fn read_since(after: u64, limit: usize) -> Result<Vec<RawEvent>> {
             "query the security event log (account needs \"Event Log Readers\" or administrator)",
         )?;
 
+    let mut out = drain(h, limit);
+    unsafe {
+        let _ = EvtClose(h);
+    }
+    out.sort_by_key(|e| e.record_id);
+    Ok(out)
+}
+
+/// Everything a query or a subscription holds right now, up to about `limit`.
+#[cfg(windows)]
+fn drain(h: windows::Win32::System::EventLog::EVT_HANDLE, limit: usize) -> Vec<RawEvent> {
+    use windows::Win32::System::EventLog::{
+        EvtClose, EvtNext, EvtRender, EvtRenderEventXml, EVT_HANDLE,
+    };
     let mut out = Vec::new();
     let mut buf = vec![0u16; 64 * 1024];
     loop {
@@ -101,11 +114,68 @@ pub fn read_since(after: u64, limit: usize) -> Result<Vec<RawEvent>> {
             break;
         }
     }
-    unsafe {
-        let _ = EvtClose(h);
+    out
+}
+
+/// Calls `seen` for every event that matches from now on. Returns only when it
+/// cannot go on. `idle` runs about once a minute.
+#[cfg(windows)]
+pub fn follow(query: &str, seen: impl Fn(&RawEvent), idle: impl Fn()) -> Result<()> {
+    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::Foundation::WAIT_OBJECT_0;
+    use windows::Win32::System::EventLog::{EvtSubscribe, EvtSubscribeToFutureEvents};
+    use windows::Win32::System::Threading::{CreateEventW, ResetEvent, WaitForSingleObject};
+
+    let channel = HSTRING::from("Security");
+    let q = HSTRING::from(query);
+    // Both handles live as long as the process.
+    let signal = unsafe { CreateEventW(None, true, true, PCWSTR::null()) }?;
+    let sub = unsafe {
+        EvtSubscribe(
+            None,
+            Some(signal),
+            PCWSTR(channel.as_ptr()),
+            PCWSTR(q.as_ptr()),
+            None,
+            None,
+            None,
+            EvtSubscribeToFutureEvents.0,
+        )
     }
-    out.sort_by_key(|e| e.record_id);
-    Ok(out)
+    .context("following the security event log")?;
+    let mut checked = std::time::Instant::now();
+    loop {
+        if unsafe { WaitForSingleObject(signal, 60_000) } == WAIT_OBJECT_0 {
+            // First reset, then read: what comes in between signals again.
+            unsafe { ResetEvent(signal) }?;
+            drain(sub, usize::MAX).iter().for_each(&seen);
+        }
+        if checked.elapsed().as_secs() >= 60 {
+            checked = std::time::Instant::now();
+            idle();
+        }
+    }
+}
+
+/// Did somebody open the service `name` in order to stop it (4656 from the
+/// service manager)? Then who.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn wants_to_stop(e: &RawEvent, name: &str) -> Option<String> {
+    const STOP: u32 = 0x20;
+    // Change its settings, delete it, take it over: whoever asks for all of
+    // that at once is a management tool looking around, and gets nothing.
+    const MORE: u32 = 0x000D_0002;
+    let mask = u32::from_str_radix(e.get("AccessMask")?.trim_start_matches("0x"), 16).ok()?;
+    let ours = e.event_id == 4656
+        && e.get("ObjectServer") == Some("SC Manager")
+        && e.get("ObjectName")?.eq_ignore_ascii_case(name);
+    (ours && mask & STOP != 0 && mask & MORE == 0).then(|| {
+        format!(
+            "{}\\{}",
+            e.get("SubjectDomainName").unwrap_or("?"),
+            e.get("SubjectUserName").unwrap_or("?")
+        )
+    })
 }
 
 /// Windows event XML: `System` carries EventID and EventRecordID,
@@ -234,6 +304,24 @@ pub fn share_path(share_local: &str, relative: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_handle_for_stopping_our_service_is_an_attempt() {
+        let ev = |name: &str, mask: &str| {
+            let xml = format!(
+                "<Event><System><EventID>4656</EventID><EventRecordID>7</EventRecordID></System><EventData>\
+                 <Data Name=\"SubjectUserName\">anna</Data><Data Name=\"SubjectDomainName\">CORP</Data>\
+                 <Data Name=\"ObjectServer\">SC Manager</Data><Data Name=\"ObjectName\">{name}</Data>\
+                 <Data Name=\"AccessMask\">{mask}</Data></EventData></Event>"
+            );
+            wants_to_stop(&parse_event(&xml).unwrap(), "deelpe-winagent")
+        };
+        assert_eq!(ev("deelpe-winagent", "0x20").as_deref(), Some("CORP\\anna"));
+        assert!(ev("deelpe-winagent", "0x2c").is_some());
+        assert_eq!(ev("deelpe-winagent", "0x4"), None, "looking");
+        assert_eq!(ev("deelpe-winagent", "0xf01ff"), None, "everything");
+        assert_eq!(ev("spooler", "0x20"), None);
+    }
 
     const E4663: &str = r#"<Event xmlns="http://schemas.microsoft.com/win/2004/08/events/event">
 <System><EventID>4663</EventID><EventRecordID>4711</EventRecordID></System>
