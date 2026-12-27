@@ -621,7 +621,8 @@ come up: [INSTALL.md](INSTALL.md).
 ## Tamper protection
 
 Off by default. **Agents → Protection → Switch on** applies to every Windows
-and Linux agent from its next report on. It needs agent 0.5.0 or newer; older
+and Linux agent from its next report on. It needs agent 0.5.0 or newer (for the
+rules, the commands and a refused stop 0.5.1); older
 agents ignore it. On a protected device a local administrator can no longer do these
 things in passing:
 
