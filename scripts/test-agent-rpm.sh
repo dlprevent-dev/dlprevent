@@ -7,12 +7,13 @@ dnf install -y "$1"
 systemctl is-enabled deelpe
 systemctl is-active deelpe
 cmp packaging/deelpe.service /usr/lib/systemd/system/deelpe.service
-bash scripts/test-agent-vm.sh
 before=$(systemctl show -p MainPID --value deelpe)
 dnf upgrade -y "$2"
 [[ $(rpm -q deelpe) == "$(rpm -qp "$2")" ]]
 systemctl is-active deelpe
 [[ $(systemctl show -p MainPID --value deelpe) != "$before" ]]
+# After the upgrade: the tests are those of the new release.
+bash scripts/test-agent-vm.sh
 dnf remove -y deelpe
 if systemctl is-active --quiet deelpe; then exit 1; fi
 [[ ! -e /usr/bin/deelpe && ! -e /usr/lib/systemd/system/deelpe.service ]]
