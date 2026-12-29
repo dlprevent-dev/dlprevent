@@ -648,8 +648,9 @@ that last one: a closed lid looks the same.
 **A stop that the operating system turns down** never reaches the agent. It is
 an alert all the same, at most one a minute:
 
-- **Linux**: any `systemctl stop` or `restart` of the agent. A program
-  that talks to systemd without `systemctl` is refused, but not reported.
+- **Linux**: any `systemctl stop` or `restart` of the agent, with the account.
+  A program that talks to systemd without `systemctl` is refused, but not
+  reported.
 - **Windows workstations**: `sc stop`, `Stop-Service` and `Restart-Service`,
   with the account. `net stop` and WMI look first, see that the service cannot
   be stopped and do not try, so there is nothing to report. For this the agent switches on success auditing for *Handle
@@ -658,6 +659,15 @@ an alert all the same, at most one a minute:
   agent's next look, a minute later.
 - **Windows file servers**: refused, but not reported. That auditing would log
   every handle to an audited share and push the real accesses out of the log.
+
+**Users without root (Linux)** cannot do any of this, protection or not. With
+it on, their attempts are alerts too: `systemctl stop`, `restart`, `disable`,
+`mask`, `kill` and `freeze` of the agent, and the `deelpe` commands that weaken
+it. The alert names the account, and after `sudo` or `su` also the one that
+signed in. One user gets one alert of a sort in ten minutes, and on a device
+without a connection they can fill at most half of the list, so that a loop
+does not hide what root does. A refused `kill` or write to the agent's files
+is not reported.
 
 ### Releasing a device
 
