@@ -503,7 +503,7 @@ were caught and the copy deleted (`copy`, `xcopy`, `robocopy`, `Copy-Item`,
 | `\\127.0.0.1\c$\…` | the write goes through the SMB redirector |
 | a target folder starting with a dot | was a Unix rule; since fixed |
 
-The eighth was `move` on the same volume. An agent newer than 0.5.1 sees it and
+The eighth was `move` on the same volume. From 0.5.2 on the agent sees it and
 **moves the file back**, under a Delete as well as a Quarantine rule: a moved
 file is the only one there is, so it is never deleted. That goes for whole
 folders, for Explorer, for a target behind a junction and for a file moved
@@ -640,8 +640,8 @@ come up: [INSTALL.md](INSTALL.md).
 
 Off by default. **Agents → Protection → Switch on** applies to every Windows
 and Linux agent from its next report on. It needs agent 0.5.0 or newer (for the
-rules, the commands and a refused stop 0.5.1); older
-agents ignore it. On a protected device a local administrator can no longer do these
+rules, the commands and a refused stop 0.5.1, for attempts by users without
+root 0.5.2); older agents ignore it. On a protected device a local administrator can no longer do these
 things in passing:
 
 | | Windows | Linux |

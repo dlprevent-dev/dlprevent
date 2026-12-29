@@ -238,7 +238,7 @@ can judge, and it stays the operator's responsibility.
 - **Linux open guard.** The [dashboard and local configuration](docs/INSTALL.md#guarded-folders)
   can refuse file opens. A matching refusal in either policy wins. SFTP, or every
   program in an SSH session, can stay open for clients you name by IP or network
-  (agent 0.3.6 or newer; whole SSH sessions need one newer than 0.5.1).
+  (agent 0.3.6 or newer; whole SSH sessions 0.5.2).
 - **AI agents (Linux).** Every tool call of a Hermes agent — tool, command,
   and the Telegram user who asked — goes into the agent's log, and an alert
   about one of its processes names the session and call behind it. A

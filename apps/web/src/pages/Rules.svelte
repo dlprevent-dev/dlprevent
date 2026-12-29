@@ -369,7 +369,7 @@
           <div class="field">
             <label for="guard-ssh">Allow all programs over SSH from</label>
             <textarea id="guard-ssh" class="mono" rows="3" bind:value={sshText} placeholder="10.0.5.7&#10;10.0.5.0/24"></textarea>
-            <div class="hint">One IP or network per line. In an SSH session from these clients every program passes this guard: <code>cat</code>, <code>rsync</code>, <code>scp</code> and SFTP. Outside of the session it stays refused: the console, cron, services and <code>tmux</code>. Needs an agent newer than 0.5.1; older ones refuse these clients too.</div>
+            <div class="hint">One IP or network per line. In an SSH session from these clients every program passes this guard: <code>cat</code>, <code>rsync</code>, <code>scp</code> and SFTP. Outside of the session it stays refused: the console, cron, services and <code>tmux</code>. Needs agent 0.5.2 or newer; older ones refuse these clients too.</div>
           </div>
         {/if}
       </fieldset>
