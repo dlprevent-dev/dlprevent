@@ -417,10 +417,15 @@ customers reach support at support@dlprevent.ch.
 
 - **Windows kernel driver for customers.** A minifilter is the only way to
   refuse a copy *before* it happens. The lab version is removed; a shippable
-  one needs an EV certificate and Microsoft attestation signing.
+  one needs an EV certificate and Microsoft attestation signing. The same
+  driver is needed to refuse deleting in a protected folder, and to let only
+  the IP addresses you name open or delete files there.
 - **Linux.** QUIC uploads still lack per-process byte accounting. See
   [copy and move prevention](docs/LINUX-PREVENTION.md) for the feasibility
   of enforcing a decision before a write or rename.
+- **Refuse deleting on Linux.** Deleting in a protected folder, except from the
+  IP addresses you name. It needs a component in the kernel (BPF LSM); whether
+  the supported distributions allow that is still to be tested.
 - **Cloud hosting on request.** A hosted central server per customer,
   operated by us. Ask via info@dlprevent.ch.
 - **Finer-grained access control.** Today an account is either administrator
