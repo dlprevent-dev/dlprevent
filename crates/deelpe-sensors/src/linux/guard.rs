@@ -116,6 +116,7 @@ fn name_refused(refused: std::sync::mpsc::Receiver<Refused>, tx: mpsc::Sender<Ev
         tracing::warn!("open guard: refused {} to PID {}", r.path, r.pid);
         let file = FileEvent {
             closed_file: None,
+            moved: None,
             at: Utc::now(),
             process: named(&mut ctx, r.pid, r.exe, r.ppid),
             path: r.path.into(),
@@ -250,7 +251,7 @@ fn respond(fan: RawFd, event_fd: RawFd, allow: bool) {
 }
 
 /// Command lines of the process and its ancestors, nearest first.
-fn chain(mut pid: u32) -> Vec<String> {
+pub(super) fn chain(mut pid: u32) -> Vec<String> {
     let mut out = Vec::new();
     for _ in 0..CHAIN {
         out.extend(cmdline(pid));

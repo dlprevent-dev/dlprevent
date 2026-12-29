@@ -11,6 +11,7 @@ use deelpe_core::{
     event::{Event, FileAction, FileEvent},
     pipeline::Enforcer,
 };
+use deelpe_sensors::linux::rename;
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::{CString, OsStr},
@@ -41,7 +42,34 @@ impl Enforcer for LinuxEnforcer<'_> {
 }
 
 impl LinuxEnforcer<'_> {
+    /// A move leaves no copy to take away, only the one file. It goes back,
+    /// whether the rule says quarantine or delete.
+    fn undo_move(&self, f: &FileEvent) -> Result<String> {
+        let policy = &self
+            .cfg
+            .strict_for(&f.path)
+            .filter(|s| s.enforce)
+            .context("no matching rule")?
+            .linux_copy;
+        if policy.action == CopyAction::Report {
+            return Ok("move reported only".into());
+        }
+        not_exempt(policy, f)?;
+        if let (false, Some(moved)) = (policy.user_dirs, &f.moved) {
+            ensure!(
+                moved.to.metadata()?.uid() == 0,
+                "directory belongs to a user, and the rule does not include home directories"
+            );
+        }
+        Ok(rename::put_back(f))
+    }
+
     fn apply(&self, alert: &Alert) -> Result<String> {
+        if let Event::File(f) = self.event {
+            if f.action == FileAction::Rename {
+                return self.undo_move(f);
+            }
+        }
         let policy = &self
             .cfg
             .denies(&alert.files, None, None)
@@ -69,15 +97,29 @@ impl LinuxEnforcer<'_> {
             "ambiguous copy source"
         );
         not_exempt(policy, f)?;
+        let action = match policy.action {
+            CopyAction::Delete if only_one_left(&alert.files[0], f) => CopyAction::Quarantine,
+            action => action,
+        };
         intervene(
             self.cfg,
             f,
-            policy.action,
+            action,
             policy.user_dirs,
             alert.id,
             Path::new(VAULT),
         )
     }
+}
+
+/// Was this "copy" a move to another filesystem? Then the original is gone, or
+/// will be in a moment, and deleting the copy would destroy the file.
+///
+/// ponytail: a program other than `mv` that moves a whole folder removes the
+/// originals at the very end, and until then this cannot tell. Quarantine
+/// instead of Delete is the way out, and the documentation says so.
+fn only_one_left(original: &Path, f: &FileEvent) -> bool {
+    f.process.path.file_name() == Some(OsStr::new("mv")) || !original.exists()
 }
 
 fn not_exempt(policy: &LinuxCopy, f: &FileEvent) -> Result<()> {
@@ -100,9 +142,11 @@ fn not_exempt(policy: &LinuxCopy, f: &FileEvent) -> Result<()> {
 
 /// Did the folder's rule take the copy away? By the note [`intervene`] leaves.
 pub fn removed(a: &Alert) -> bool {
-    a.reason
-        .as_deref()
-        .is_some_and(|r| r.contains(DELETED) || r.contains(QUARANTINED))
+    a.reason.as_deref().is_some_and(|r| {
+        [DELETED, QUARANTINED, rename::MOVED_BACK]
+            .iter()
+            .any(|done| r.contains(done))
+    })
 }
 
 const DELETED: &str = "copy deleted";
@@ -502,6 +546,7 @@ mod tests {
             inode: Some((m.dev(), m.ino())),
             nlink: Some(m.nlink() as u32),
             closed_file: Some(file.into()),
+            moved: None,
         }
     }
 

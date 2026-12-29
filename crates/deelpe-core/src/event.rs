@@ -33,6 +33,15 @@ pub enum FileAction {
     Link,
 }
 
+/// What a rename moved, and out of which directory into which. Held open:
+/// whoever may write there can put something else under each of these names.
+#[derive(Debug)]
+pub struct Moved {
+    pub file: std::fs::File,
+    pub from: std::fs::File,
+    pub to: std::fs::File,
+}
+
 /// A process touched a file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileEvent {
@@ -50,6 +59,10 @@ pub struct FileEvent {
     /// prevents inode reuse between notification and enforcement.
     #[serde(skip)]
     pub closed_file: Option<std::sync::Arc<std::fs::File>>,
+    /// Linux renames, where the kernel names the moved file: what it takes
+    /// to undo the move.
+    #[serde(skip)]
+    pub moved: Option<std::sync::Arc<Moved>>,
     /// Number of hard links to the file; > 1 means there are further names.
     #[serde(default)]
     pub nlink: Option<u32>,
@@ -115,6 +128,10 @@ pub enum Event {
     /// (`FAN_OPEN_PERM` on Linux). `action` is `Open`. With the client's
     /// address if it came over SFTP.
     Blocked(FileEvent, Option<IpAddr>),
+    /// A file moved out of a guarded folder on Linux, by somebody who may not
+    /// open it there: outside, nothing refuses the open any more. With the
+    /// client as above and what became of the file.
+    MovedOut(FileEvent, Option<IpAddr>, String),
     /// What an AI agent (Hermes) asked a tool to do.
     Agent(AgentEvent),
     /// A verdict of the LLM guard (dlprevent-guard) on what went between an

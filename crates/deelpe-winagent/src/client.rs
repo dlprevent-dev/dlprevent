@@ -1048,6 +1048,7 @@ mod tests {
         };
         let ev = Event::File(deelpe_core::event::FileEvent {
             closed_file: None,
+            moved: None,
             at: Utc::now(),
             process: deelpe_core::event::ProcessRef {
                 pid: 4242,

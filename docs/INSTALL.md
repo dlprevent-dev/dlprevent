@@ -1226,13 +1226,36 @@ If no marks succeed the sensor reports unavailable and the other sensors
 keep running. A green sensor means at least one filesystem accepted a mark.
 [Linux added FAN_RENAME in 5.17 and backported it to some older kernels](https://man7.org/linux/man-pages/man2/fanotify_mark.2.html).
 
-A same-filesystem file move out of a protected tree reports both names.
-The agent leaves the moved file in place even under a delete rule.
+A move out of a protected tree on the same filesystem reports both names,
+for a file as well as for a whole folder.
 Both parents must be resolvable by file handle. Unsupported mounts, stale
 parents, non-UTF-8 names, hidden targets and queue overflow can lose events.
 Bind aliases can change which path is reported. A directory move does not
 generate a list of the files below it. A cross-filesystem move is a copy
-and removal, so normal copy detection and policy can apply.
+and removal, so normal copy detection and policy can apply. Under a Delete
+rule such a file goes to quarantine, because the original is gone. A program
+other than `mv` that moves a whole folder can remove the originals only after
+the copies were deleted, and then the files are lost: use Quarantine where
+people move folders to other disks.
+
+**The agent moves it back** when it came out of
+
+- a strict folder with **Enforce** and a copy action of Quarantine or Delete
+  (see the next section). A moved file is the only one there is, so it is
+  never deleted or quarantined. Exempt executables stay exempt, and a move
+  into a directory that belongs to a user is only undone with **Include home
+  directories**;
+- a [guarded folder](#guarded-folders), if the program that moved it may not
+  open files there.
+
+The kernel tells of a move when it is done, so for a moment the file lies
+outside and can be read. It stays there, with the reason in the alert, if
+
+- it was moved on or replaced in the meantime, or its old name is taken again;
+- the filesystem is not ext4, XFS or tmpfs, or the kernel does not name the
+  moved file (`agent.log` says so at the start);
+- the target is hidden (a name with a leading dot in its path): out of a strict
+  folder that is not reported either, like a copy.
 
 Linux checks mountinfo and sysfs at startup and every 30 seconds. A disk
 or partition with removable media or USB ancestry generates a volume
@@ -1241,7 +1264,7 @@ different filename. Device mapper, network shares and mounts outside the
 service namespace may hide the device. Events can be missed before a new
 mount is marked or misclassified briefly after removal.
 
-On the three ARM64 VMs above, `scripts/test-linux-moves.sh` verified a
+In 0.2.0, `scripts/test-linux-moves.sh` verified on the three ARM64 VMs above a
 denied move alert and an intact target on each tested kernel, including
 the 5.14 and 5.15 builds. On Ubuntu 24.04 we also passed a mounted
 `scsi_debug` removable disk to the script and verified the volume field
@@ -1471,7 +1494,11 @@ included. Locally:
   Otherwise anyone with a shell there would come in by SFTP to the server
   itself.
 - The guard refuses **opens**, so for all others uploads into the folder fail
-  as well as downloads. Listing, renaming and deleting are not covered.
+  as well as downloads. A file moved out of the folder by a program that may
+  not open it there is [moved back](#linux-moves-and-removable-storage). If the
+  guard names programs, one that ends at once, like `mv`, may no longer be
+  recognized and keeps the file. Listing, deleting, hard links and renaming
+  within the folder are not covered.
 - Needs agent 0.3.6 or newer. An older one refuses the listed clients too, so
   upgrade agents first.
 

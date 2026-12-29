@@ -227,6 +227,7 @@ impl Opened {
             inode,
             nlink,
             closed_file: None,
+            moved: None,
             ..f.clone()
         }))
     }
@@ -455,10 +456,14 @@ fn event(ctx: &mut Ctx, fd: OwnedFd, mask: u64, pid: u32) -> Option<Event> {
         return None;
     }
     let path = readlink(&format!("/proc/self/fd/{}", fd.as_raw_fd()))?;
-    // Deleted while open: the name is gone, the event says nothing useful.
-    if path.ends_with(" (deleted)") {
-        return None;
-    }
+    // Deleted since. Out of a protected folder it was read all the same: `mv`
+    // to another disk has removed the original before we get to look. Anywhere
+    // else the event says nothing useful.
+    let path = match path.strip_suffix(" (deleted)") {
+        Some(gone) if wanted(gone) => gone.to_string(),
+        Some(_) => return None,
+        None => path,
+    };
     // The same order as in the Windows sensor: whoever reads from a
     // protected folder is tainted from that moment on, and only then do
     // their writes elsewhere count — that write is the copy.
@@ -515,6 +520,7 @@ fn event(ctx: &mut Ctx, fd: OwnedFd, mask: u64, pid: u32) -> Option<Event> {
     };
     Some(Event::File(FileEvent {
         closed_file: closed.then(|| std::sync::Arc::new(std::fs::File::from(fd))),
+        moved: None,
         at: Utc::now(),
         process,
         path: PathBuf::from(path),
@@ -738,6 +744,7 @@ sysfs /sys sysfs ro,nosuid,nodev,noexec,relatime 0 0
         let event = |action, path: &str| {
             Event::File(FileEvent {
                 closed_file: None,
+                moved: None,
                 at: Utc::now(),
                 process: ProcessRef {
                     pid: 7,
