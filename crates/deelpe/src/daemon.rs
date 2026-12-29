@@ -23,7 +23,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::UnixListener;
 use tokio::sync::{mpsc, Mutex};
 
 pub(crate) const CONFIG: &str = "/etc/deelpe/config.json";
@@ -1031,14 +1031,14 @@ async fn serve(state: Arc<Mutex<State>>) -> Result<()> {
         let (stream, _) = listener.accept().await?;
         let st = state.clone();
         tokio::spawn(async move {
-            let uid = peer_uid(&stream);
+            let cred = stream.peer_cred().ok();
             let (r, mut w) = stream.into_split();
             let mut line = String::new();
             if BufReader::new(r).read_line(&mut line).await.is_err() {
                 return;
             }
             let resp = match serde_json::from_str::<Request>(&line) {
-                Ok(req) => handle(&st, req, uid).await,
+                Ok(req) => handle(&st, req, cred).await,
                 Err(e) => Response::Err(format!("invalid request: {e}")),
             };
             let mut out = serde_json::to_string(&resp).unwrap_or_default();
@@ -1048,39 +1048,50 @@ async fn serve(state: Arc<Mutex<State>>) -> Result<()> {
     }
 }
 
-/// UID of the peer on the socket; with no answer the client counts as a
+/// `cred`: the peer on the socket; with no answer the client counts as a
 /// stranger.
-fn peer_uid(stream: &UnixStream) -> Option<u32> {
-    stream.peer_cred().ok().map(|c| c.uid())
-}
-
-async fn handle(state: &Mutex<State>, req: Request, uid: Option<u32>) -> Response {
-    let mut st = state.lock().await;
+async fn handle(
+    state: &Mutex<State>,
+    req: Request,
+    cred: Option<tokio::net::unix::UCred>,
+) -> Response {
     let mutating = req.needs_root();
+    let text = format!("{req:?}");
+    // Before the state is locked: looking up a name may take a while.
+    let locked = req.weakens() && refused_by_protection(cred, &text);
+    let uid = cred.map(|c| c.uid());
     if mutating && uid != Some(0) {
-        tracing::warn!("refused (uid {uid:?}): {req:?}");
+        tracing::warn!("refused (uid {uid:?}): {text}");
         return Response::Err(NEEDS_ROOT.into());
     }
-    let text = format!("{req:?}");
-    if req.weakens()
-        && deelpe_core::protect::refuse(
-            "command",
-            &format!(
-                "somebody tried to weaken the protection on the device; it was refused: {text}"
-            ),
-        )
-    {
+    if locked {
         return Response::Err(
             "this agent is under tamper protection. Release it first, or make the change in the \
              dashboard. This attempt is reported."
                 .into(),
         );
     }
+    let mut st = state.lock().await;
     let resp = apply(&mut st, req);
     if mutating && matches!(resp, Response::Ok(_)) {
         record_change(&text);
     }
     resp
+}
+
+#[cfg(target_os = "linux")]
+fn refused_by_protection(cred: Option<tokio::net::unix::UCred>, command: &str) -> bool {
+    let Some(cred) = cred else {
+        return false;
+    };
+    crate::protect::Caller::new(cred.uid(), cred.pid())
+        .refuse("command", &crate::protect::weakened(command))
+}
+
+/// macOS has no tamper protection.
+#[cfg(not(target_os = "linux"))]
+fn refused_by_protection(_: Option<tokio::net::unix::UCred>, _: &str) -> bool {
+    false
 }
 
 fn apply(st: &mut State, req: Request) -> Response {

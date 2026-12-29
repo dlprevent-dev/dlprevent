@@ -39,6 +39,10 @@ pub const REQUEST: &str = "release-request";
 /// Events that wait for the central server. Past it the newest are dropped:
 /// the first ones say how it began.
 const MAX_EVENTS: usize = 200;
+/// How many of those may come from users without root. Anybody can make such
+/// an attempt in a loop; on a device without a connection they must not leave
+/// no room for what an administrator does.
+const MAX_USER_EVENTS: usize = MAX_EVENTS / 2;
 /// Per report; the central server takes no more than this either.
 pub const MAX_EVENTS_PER_REPORT: usize = 50;
 /// How often the locks are checked, in ticks of [`TICK`].
@@ -158,8 +162,9 @@ pub struct Protect {
     in_place: bool,
     errors: Vec<String>,
     signed_off: bool,
-    /// Last event of each kind of attempt.
-    last_attempt: HashMap<&'static str, DateTime<Utc>>,
+    /// Last event of each kind of attempt; with the user, if it was one
+    /// without root.
+    last_attempt: HashMap<(&'static str, Option<u32>), DateTime<Utc>>,
 }
 
 impl Protect {
@@ -304,6 +309,7 @@ impl Protect {
         if normal(&code).is_empty() {
             self.attempt(
                 "release",
+                None,
                 TamperKind::Refused,
                 "somebody tried to stop or remove the agent without a release",
                 now,
@@ -311,6 +317,7 @@ impl Protect {
         } else {
             self.attempt(
                 "code",
+                None,
                 TamperKind::WrongCode,
                 "somebody tried to release the agent with a wrong code",
                 now,
@@ -319,19 +326,32 @@ impl Protect {
     }
 
     /// One event of a sort a minute: a loop on the device must not fill the
-    /// list.
-    fn attempt(&mut self, sort: &'static str, kind: TamperKind, detail: &str, now: DateTime<Utc>) {
-        let last = self.last_attempt.get(sort);
-        if last.is_some_and(|t| now - *t < Duration::seconds(60) && now >= *t) {
+    /// list. A `user` without root is counted apart and gets one in ten
+    /// minutes, so that their noise never hides what an administrator does.
+    fn attempt(
+        &mut self,
+        sort: &'static str,
+        user: Option<u32>,
+        kind: TamperKind,
+        detail: &str,
+        now: DateTime<Utc>,
+    ) {
+        if user.is_some() && self.store.events.len() >= MAX_USER_EVENTS {
             return;
         }
-        self.last_attempt.insert(sort, now);
+        let pause = Duration::minutes(if user.is_some() { 10 } else { 1 });
+        let last = self.last_attempt.get(&(sort, user));
+        if last.is_some_and(|t| now - *t < pause && now >= *t) {
+            return;
+        }
+        self.last_attempt.insert((sort, user), now);
         self.event(kind, detail, None, now);
     }
 
     fn refuse(
         &mut self,
         sort: &'static str,
+        user: Option<u32>,
         kind: TamperKind,
         detail: &str,
         now: DateTime<Utc>,
@@ -340,7 +360,7 @@ impl Protect {
             return false;
         }
         let before = self.store.events.len();
-        self.attempt(sort, kind, detail, now);
+        self.attempt(sort, user, kind, detail, now);
         if before != self.store.events.len() {
             self.save();
         }
@@ -534,7 +554,14 @@ pub fn locked() -> bool {
 /// not do it; it has been reported.
 pub fn refuse(sort: &'static str, detail: &str) -> bool {
     // `Changed`, because the central server shows its detail.
-    current().is_some_and(|mut p| p.refuse(sort, TamperKind::Changed, detail, Utc::now()))
+    current().is_some_and(|mut p| p.refuse(sort, None, TamperKind::Changed, detail, Utc::now()))
+}
+
+/// The same for a user without root, who is refused anyway: only the report.
+pub fn refused_user(sort: &'static str, user: u32, detail: &str) {
+    if let Some(mut p) = current() {
+        p.refuse(sort, Some(user), TamperKind::Changed, detail, Utc::now());
+    }
 }
 
 /// Remember what the agent has just written itself.
@@ -800,13 +827,38 @@ mod tests {
     fn an_attempt_is_refused_only_while_locked_and_told_once_a_minute() {
         let (dir, seen, now) = setup();
         let mut p = agent(&dir, &seen, now);
-        let try_it = |p: &mut Protect, at| p.refuse("rules", TamperKind::Changed, "x", at);
+        let try_it = |p: &mut Protect, at| p.refuse("rules", None, TamperKind::Changed, "x", at);
         assert!(!try_it(&mut p, now));
         p.settle(&Report::default(), Some(&word("A")), now);
         assert!(try_it(&mut p, now) && try_it(&mut p, now));
         assert_eq!(kinds(&p).len(), 1);
         assert!(try_it(&mut p, now + Duration::seconds(61)));
         assert_eq!(kinds(&p).len(), 2);
+    }
+
+    #[test]
+    fn a_user_without_root_cannot_hide_what_root_does() {
+        let (dir, seen, now) = setup();
+        let mut p = agent(&dir, &seen, now);
+        let by = |p: &mut Protect, user, at| p.refuse("x", user, TamperKind::Changed, "x", at);
+        p.settle(&Report::default(), Some(&word("A")), now);
+        for _ in 0..50 {
+            by(&mut p, Some(1000), now);
+        }
+        assert_eq!(kinds(&p).len(), 1);
+        by(&mut p, Some(1001), now);
+        by(&mut p, None, now);
+        assert_eq!(kinds(&p).len(), 3, "another user, and root");
+        by(&mut p, Some(1000), now + Duration::minutes(9));
+        assert_eq!(kinds(&p).len(), 3);
+
+        // Days without a connection.
+        for n in 1..500 {
+            by(&mut p, Some(1000), now + Duration::minutes(10 * n));
+        }
+        assert_eq!(kinds(&p).len(), MAX_USER_EVENTS);
+        by(&mut p, None, now + Duration::days(4));
+        assert_eq!(kinds(&p).len(), MAX_USER_EVENTS + 1);
     }
 
     /// Both ends may be older or newer than the other.
