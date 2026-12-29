@@ -120,13 +120,16 @@ fn immutable(path: &Path, on: bool) -> Result<bool> {
 
 /// `/proc/self/exe` of a file that was replaced ends in " (deleted)"; then
 /// the new one under the old name is what has to be locked.
-fn files() -> Vec<PathBuf> {
-    let exe = std::env::current_exe()
+fn program() -> PathBuf {
+    std::env::current_exe()
         .unwrap_or_default()
         .to_string_lossy()
         .trim_end_matches(" (deleted)")
-        .to_string();
-    let mut files: Vec<PathBuf> = vec![exe.into(), deelpe::central::CONFIG_PATH.into()];
+        .into()
+}
+
+fn files() -> Vec<PathBuf> {
+    let mut files = vec![program(), deelpe::central::CONFIG_PATH.into()];
     // A Debian package from before 0.5.0 does not ask before it is removed, and
     // it stays registered when the agent updates itself. Without its unit file
     // the agent would be gone after the next boot. A masked unit is a link to
@@ -204,10 +207,84 @@ impl Platform for Linux {
     }
 }
 
-/// Is this command line one that asks systemd to stop or restart us?
-/// `disable`, `mask` and `kill` are left out: they work, and what comes of
-/// them is reported anyway.
-fn asks_to_stop(args: &[&str]) -> bool {
+/// Who is behind an attempt.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Caller {
+    uid: u32,
+    /// The account that signed in. It stays through `sudo` and `su`. A process
+    /// that never had one may pick it, so `uid` is always named as well.
+    login: Option<u32>,
+}
+
+impl Caller {
+    pub fn new(uid: u32, pid: Option<i32>) -> Self {
+        let login = pid
+            .and_then(|pid| std::fs::read_to_string(format!("/proc/{pid}/loginuid")).ok())
+            .and_then(|text| parse_login(&text));
+        Self { uid, login }
+    }
+
+    fn of(pid: i32) -> Option<Self> {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        Some(Self::new(effective_uid(&status)?, Some(pid)))
+    }
+
+    fn name(self) -> String {
+        match self.login.filter(|login| *login != self.uid) {
+            Some(login) => format!("{}, signed in as {}", account(self.uid), account(login)),
+            None => account(self.uid),
+        }
+    }
+
+    /// Report what this caller tried. `true`: the device is locked, so root is
+    /// refused too. Without root the answer is no in any case.
+    pub fn refuse(self, sort: &'static str, what: &str) -> bool {
+        let detail = format!("{} {what}", self.name());
+        if self.uid == 0 {
+            return deelpe_core::protect::refuse(sort, &detail);
+        }
+        // By sign-in: with a user namespace one person has thousands of uids.
+        deelpe_core::protect::refused_user(sort, self.login.unwrap_or(self.uid), &detail);
+        true
+    }
+}
+
+fn parse_login(text: &str) -> Option<u32> {
+    // The kernel's word for "nobody signed in".
+    text.trim().parse().ok().filter(|uid| *uid != u32::MAX)
+}
+
+/// `Uid:` real, effective, saved, file system.
+fn effective_uid(status: &str) -> Option<u32> {
+    let uids = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+    uids.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// `alice (uid 1000)`, or only the number if the name is not known here.
+fn account(uid: u32) -> String {
+    let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut buf = vec![0 as libc::c_char; 16 * 1024];
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: every buffer is ours and lives until after the last use of
+    // `found`, which points at `entry` or is NULL.
+    let name = unsafe {
+        let rc = libc::getpwuid_r(uid, &mut entry, buf.as_mut_ptr(), buf.len(), &mut found);
+        (rc == 0 && !found.is_null()).then(|| {
+            std::ffi::CStr::from_ptr((*found).pw_name)
+                .to_string_lossy()
+                .into_owned()
+        })
+    };
+    match name {
+        Some(name) => format!("{name} (uid {uid})"),
+        None => format!("uid {uid}"),
+    }
+}
+
+/// Is this command line one that asks systemd to stop or restart us? From root
+/// `disable`, `mask`, `kill` and `freeze` are left out: they work, and what
+/// comes of them is reported anyway.
+fn asks_to_stop(args: &[&str], root: bool) -> bool {
     const VERBS: [&str; 7] = [
         "stop",
         "restart",
@@ -217,21 +294,46 @@ fn asks_to_stop(args: &[&str]) -> bool {
         "try-reload-or-restart",
         "force-reload",
     ];
+    const ROOT_MAY: [&str; 4] = ["disable", "mask", "kill", "freeze"];
+    // The user's own services, not ours.
+    if args.contains(&"--user") {
+        return false;
+    }
     let mut words = args.iter().skip(1).filter(|a| !a.starts_with('-'));
     // An option's value may come before the verb (`-t service stop deelpe`).
-    words.any(|w| VERBS.contains(w)) && words.any(|w| [UNIT, "deelpe"].contains(w))
+    words.any(|w| VERBS.contains(w) || (!root && ROOT_MAY.contains(w)))
+        && words.any(|w| [UNIT, "deelpe"].contains(w))
+}
+
+/// Is this command line of our own program one that weakens the protection?
+/// Only the command comes back: what follows it may be a release code.
+fn asks_to_weaken<'a>(args: &[&'a str]) -> Option<[&'a str; 2]> {
+    const COMMANDS: [[&str; 2]; 7] = [
+        ["watch", "remove"],
+        ["ignore", "add"],
+        ["learn", "confirm"],
+        ["learn", "remember"],
+        ["learn", "restart"],
+        ["central", "remove"],
+        ["protection", "unlock"],
+    ];
+    let command = [*args.get(1)?, *args.get(2)?];
+    let help = args.iter().any(|a| ["-h", "--help"].contains(a));
+    (COMMANDS.contains(&command) && !help).then_some(command)
 }
 
 /// Tell the dashboard about a `systemctl stop` too. systemd turns it down
 /// itself and tells nobody, so look at who starts `systemctl`: the kernel says
 /// so for this one file (`FAN_OPEN_EXEC`), and the command line is in `/proc`.
+/// The same for our own program: most users may not even open the service's
+/// socket, so it would never hear of them.
 ///
 /// ponytail: sees `systemctl`, not a program that talks to systemd itself (or
 /// a renamed copy). It is refused all the same.
 pub fn watch_stop_attempts() {
     std::thread::spawn(|| {
         if let Err(e) = stop_attempts() {
-            tracing::warn!("attempts to stop the service will not be reported: {e:#}");
+            tracing::warn!("attempts to stop or weaken the agent will not all be reported: {e:#}");
         }
     });
 }
@@ -252,18 +354,21 @@ fn stop_attempts() -> Result<()> {
     // Aligned for the event header.
     let mut buf = [0u64; 512];
     loop {
-        // Again every minute: a systemd update puts a new file there.
-        let rc = unsafe {
-            libc::fanotify_mark(
-                fan.as_raw_fd(),
-                libc::FAN_MARK_ADD,
-                libc::FAN_OPEN_EXEC,
-                libc::AT_FDCWD,
-                c"/usr/bin/systemctl".as_ptr(),
-            )
-        };
-        if rc < 0 {
-            return Err(os()).context("/usr/bin/systemctl");
+        // Again every minute: an update puts a new file there.
+        for path in ["/usr/bin/systemctl".into(), program()] {
+            let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
+            let rc = unsafe {
+                libc::fanotify_mark(
+                    fan.as_raw_fd(),
+                    libc::FAN_MARK_ADD,
+                    libc::FAN_OPEN_EXEC,
+                    libc::AT_FDCWD,
+                    name.as_ptr(),
+                )
+            };
+            if rc < 0 {
+                return Err(os()).with_context(|| path.display().to_string());
+            }
         }
         let mut poll = libc::pollfd {
             fd: fan.as_raw_fd(),
@@ -299,25 +404,48 @@ fn stop_attempts() -> Result<()> {
 /// itself several.
 fn started(pid: i32) {
     for _ in 0..50 {
+        // The caller first: whoever is gone by then has no command line either.
+        let Some(caller) = Caller::of(pid) else {
+            return;
+        };
         let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
             return;
         };
         let text = String::from_utf8_lossy(&raw);
         let args: Vec<&str> = text.split_terminator('\0').collect();
-        if args.first().is_some_and(|a| a.ends_with("systemctl")) {
-            if asks_to_stop(&args) {
-                deelpe_core::protect::refuse(
+        let program = args.first().copied().unwrap_or_default();
+        let root = caller.uid == 0;
+        if program.ends_with("systemctl") {
+            if asks_to_stop(&args, root) {
+                let command = readable(&args.join(" "));
+                caller.refuse(
                     "systemctl",
-                    &format!(
-                        "somebody tried to stop the agent; it was refused: {}",
-                        args.join(" ")
-                    ),
+                    &format!("tried to stop the agent; it was refused: {command}"),
                 );
+            }
+            return;
+        }
+        if program.ends_with("deelpe") {
+            // From root the service hears of it itself, and may allow it.
+            if let Some(command) = asks_to_weaken(&args).filter(|_| !root) {
+                caller.refuse("command", &weakened(&command.join(" ")));
             }
             return;
         }
         std::thread::sleep(std::time::Duration::from_micros(200));
     }
+}
+
+/// What the service and the watch above say about a command of ours.
+pub fn weakened(command: &str) -> String {
+    let command = readable(command);
+    format!("tried to weaken the protection on the device; it was refused: {command}")
+}
+
+/// Somebody else's words for the dashboard: a command line can be megabytes
+/// long and hold anything.
+fn readable(text: &str) -> String {
+    text.chars().filter(|c| !c.is_control()).take(200).collect()
 }
 
 /// Did SIGTERM come from a machine that is going down, or from a person?
@@ -354,11 +482,11 @@ mod tests {
 
 #[cfg(test)]
 mod stop_tests {
-    use super::asks_to_stop;
+    use super::*;
 
     #[test]
     fn only_a_stop_of_this_service_counts() {
-        let ask = |s: &str| asks_to_stop(&s.split(' ').collect::<Vec<_>>());
+        let ask = |s: &str| asks_to_stop(&s.split(' ').collect::<Vec<_>>(), true);
         assert!(ask("systemctl stop deelpe"));
         assert!(ask(
             "/usr/bin/systemctl --no-block restart sshd deelpe.service"
@@ -371,5 +499,60 @@ mod stop_tests {
             "systemctl show -p RefuseManualStop,UnitFileState deelpe.service"
         ));
         assert!(!ask("systemctl enable deelpe.service"));
+        assert!(!ask("systemctl --user stop deelpe"));
+    }
+
+    #[test]
+    fn without_root_the_attempt_counts_where_root_would_succeed() {
+        for verb in ["disable --now", "mask", "kill -s KILL", "freeze"] {
+            let line = format!("systemctl {verb} deelpe");
+            let args: Vec<&str> = line.split(' ').collect();
+            assert!(asks_to_stop(&args, false), "{line}");
+            assert!(!asks_to_stop(&args, true), "{line}");
+        }
+        assert!(!asks_to_stop(&["systemctl", "status", "deelpe"], false));
+    }
+
+    #[test]
+    fn a_weakening_command_is_named_without_its_arguments() {
+        let ask = |s: &str| {
+            asks_to_weaken(&s.split(' ').collect::<Vec<_>>()).map(|command| command.join(" "))
+        };
+        assert_eq!(
+            ask("deelpe protection unlock --code ABCD-EFGH").as_deref(),
+            Some("protection unlock")
+        );
+        assert_eq!(
+            ask("/usr/bin/deelpe watch remove /srv").as_deref(),
+            Some("watch remove")
+        );
+        assert_eq!(ask("deelpe watch add /srv"), None);
+        assert_eq!(ask("deelpe watch remove --help"), None);
+        assert_eq!(ask("deelpe status"), None);
+    }
+
+    #[test]
+    fn says_who_it_was() {
+        assert_eq!(parse_login("1000"), Some(1000));
+        assert_eq!(parse_login("4294967295"), None);
+        assert_eq!(parse_login(""), None);
+        let status = "Name:\tdeelpe\nUid:\t1000\t0\t0\t0\nGid:\t1000\t0\t0\t0\n";
+        assert_eq!(effective_uid(status), Some(0));
+        assert_eq!(effective_uid("Name:\tdeelpe\n"), None);
+
+        let caller = |uid, login| Caller { uid, login }.name();
+        let nobody = 4_000_000_000;
+        assert_eq!(caller(0, None), "root (uid 0)");
+        assert_eq!(caller(0, Some(0)), "root (uid 0)");
+        assert_eq!(
+            caller(0, Some(nobody)),
+            "root (uid 0), signed in as uid 4000000000"
+        );
+    }
+
+    #[test]
+    fn a_command_line_is_cut_and_has_no_control_characters() {
+        assert_eq!(readable("stop\n\u{1b}[2J deelpe"), "stop[2J deelpe");
+        assert_eq!(readable(&"x".repeat(5000)).len(), 200);
     }
 }
