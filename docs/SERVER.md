@@ -666,8 +666,28 @@ it on, their attempts are alerts too: `systemctl stop`, `restart`, `disable`,
 it. The alert names the account, and after `sudo` or `su` also the one that
 signed in. One user gets one alert of a sort in ten minutes, and on a device
 without a connection they can fill at most half of the list, so that a loop
-does not hide what root does. A refused `kill` or write to the agent's files
-is not reported.
+does not hide what root does.
+
+A refused `kill` of the agent is an alert as well, and so is a refused attempt
+to open, change or delete a file in `/etc/deelpe`, in `/var/lib/deelpe` or the
+program itself. The kernel tells only its audit system about these, so while
+the protection is on the agent keeps five rules of its own in it (key
+`deelpe-refused` in `auditctl -l`). No `auditd` is needed, and rules of others
+are left alone. Know before you switch it on:
+
+- Machines with an audit log get more of it: calls refused with `EPERM` or
+  `EACCES` to users who signed in, about any file. The CIS benchmark asks for
+  the same rule. Above 600 a minute the agent takes its rules out until the
+  next minute, so a loop does not push other records out of the log.
+- Ubuntu and Debian start with auditing off. If no `auditd` runs, the agent
+  switches it on, and off again when the device is released. Until then the
+  kernel log shows audit messages, a few a second at most.
+- An `open` takes about a tenth longer while an audit rule exists, whoever set
+  it (measured on AlmaLinux 9, ARM64).
+- Not reported: a service account without a sign-in that tries a file **in**
+  the two folders, 32-bit programs, and anything on a machine whose audit
+  rules are locked (`auditctl -e 2`), or that runs `auditd` with auditing off.
+  The agent's log then says so. The access is refused all the same.
 
 ### Releasing a device
 

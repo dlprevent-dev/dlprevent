@@ -196,7 +196,10 @@ pub async fn run() -> Result<()> {
         deelpe_core::protect::keep(LEARNED, &fingerprint(LEARNED));
     }
     #[cfg(target_os = "linux")]
-    crate::protect::watch_stop_attempts();
+    {
+        crate::protect::watch_stop_attempts();
+        crate::audit::watch();
+    }
     let cfg = Config::load(Path::new(CONFIG))?;
     tighten(Path::new(CONFIG));
     tracing::info!(
