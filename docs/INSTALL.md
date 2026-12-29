@@ -309,7 +309,7 @@ sudo apt install ./deelpe-server_<new>.deb && sudo systemctl restart deelpe-serv
 **Prebuilt Docker image.** Use the Compose file that supports
 `DEELPE_SERVER_IMAGE`. Set it in `.env` to
 `ghcr.io/dlprevent-dev/dlprevent:latest` or pin a published tag such as
-`ghcr.io/dlprevent-dev/dlprevent:v0.5.1`. Change a pinned tag for each
+`ghcr.io/dlprevent-dev/dlprevent:v0.5.2`. Change a pinned tag for each
 upgrade. Private packages require a registry login with read access.
 
 ```bash
@@ -1519,7 +1519,7 @@ it included. Locally (`"ssh"` for all programs):
   round, too: a file from elsewhere that somebody links **into** the folder
   is refused everywhere. Keep `fs.protected_hardlinks` at 1, the default, so
   users can link only files they own or may write to.
-- Needs agent 0.3.6 or newer, all programs over SSH one newer than 0.5.1. An
+- Needs agent 0.3.6 or newer, all programs over SSH 0.5.2. An
   older one refuses the listed clients too, so upgrade agents first.
 
 The alert of an open refused in an SSH session names the client: `open
