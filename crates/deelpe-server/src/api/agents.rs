@@ -9,6 +9,8 @@ pub(super) struct AgentView {
     #[serde(flatten)]
     row: AgentRow,
     online: bool,
+    /// Meant to be protected; whether it is stands in its status.
+    tamper_protection: bool,
 }
 
 #[derive(Deserialize)]
@@ -37,6 +39,7 @@ pub(super) async fn groups(
 }
 
 pub(super) async fn agents(State(st): State<Shared>, _u: Admin) -> R<Vec<AgentView>> {
+    let all_protected = db::setting_bool(&st.pool, crate::protection::SETTING, false).await?;
     let interval = db::setting_i64(&st.pool, "report_interval_secs", 30).await?;
     let rows: Vec<AgentRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {AGENT_COLS} FROM agents ORDER BY revoked_at NULLS FIRST, name"
@@ -52,7 +55,13 @@ pub(super) async fn agents(State(st): State<Shared>, _u: Admin) -> R<Vec<AgentVi
                         .last_seen
                         .map(|t| now - t < Duration::seconds(interval * 3))
                         .unwrap_or(false);
-                AgentView { row, online }
+                let tamper_protection = crate::protection::applies_to(&row.kind)
+                    && (st.protection_for)(row.id, all_protected);
+                AgentView {
+                    row,
+                    online,
+                    tamper_protection,
+                }
             })
             .collect(),
     ))

@@ -71,7 +71,8 @@ async fn releasable(st: &Shared, id: Uuid) -> Result<String, ApiError> {
     if !tamper::applies_to(&kind) {
         return Err(bad("this agent has no tamper protection"));
     }
-    if !db::setting_bool(&st.pool, tamper::SETTING, false).await? {
+    let all = db::setting_bool(&st.pool, tamper::SETTING, false).await?;
+    if !(st.protection_for)(id, all) {
         return Err(ApiError(
             StatusCode::CONFLICT,
             "tamper protection is switched off".into(),

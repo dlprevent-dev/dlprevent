@@ -108,8 +108,9 @@ For a Linux host that runs **Hermes**:
 For larger organisations, an **[enterprise edition](#enterprise-edition)**
 adds four-eyes approval, legal hold, alert retention past ten years, a
 tamper-evident audit chain, SIEM and ticket connectors, compliance reports,
-agent updates that go to pilot devices first, and a watchlist that tells HR
-or management at once when someone who has given notice takes data along.
+agent updates that go to pilot devices first, tamper protection per device,
+and a watchlist that tells HR or management at once when someone who has given
+notice takes data along.
 
 **Language:** English throughout — app, dashboard, command line, protocol,
 this documentation and the comments in the source.
@@ -397,6 +398,7 @@ control and integration.
 | **Compliance reports** | Per period: alarms with how fast and by whom they were closed, access to protected folders, administrative changes and the audit chain — evidence for ISO 27001 (A.8.12, A.8.15, A.5.24ff), nDSG/DSV and FINMA Circular 2023/1. Printable as PDF, as CSV, and monthly by e-mail. |
 | **Watchlist** | Someone has given notice: HR or management get a mail as soon as that person raises an alert or reads unusually much. Every entry needs a reason and ends by itself after 90 days at most. The mail names neither the person nor what happened. No additional data is collected, and there is no risk score. Whether you may watch someone is for your company to clarify first. |
 | **Pilot rollout** | A new agent program goes to the pilot devices first and is observed for as many hours as you set. If more devices fail than you allow, the rollout stops by itself. Everybody else follows by the plan. |
+| **Protection per device** | Tamper protection that is always on or always off for chosen devices, whatever the switch for all of them says. |
 
 **How it is licensed.** The enterprise server is a drop-in for the
 open-source image: same database, same ports, same agents. The license is a

@@ -56,6 +56,8 @@ export interface Agent {
   /** Reset to its image every night; enrolls again on every boot as the same agent. */
   non_persistent?: boolean;
   /** Released from tamper protection from..until; in the past once it is over. */
+  /** Meant to be under tamper protection. */
+  tamper_protection: boolean;
   maintenance_from?: string | null; maintenance_until?: string | null;
   /** How the agent said goodbye, `null` while it reports. */
   signed_off?: 'shutdown' | 'stopped' | null;

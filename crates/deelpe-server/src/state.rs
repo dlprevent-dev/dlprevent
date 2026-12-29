@@ -118,6 +118,9 @@ pub struct AppState {
     pub alert_retain_max_days: fn() -> i64,
     /// Asked per device before the rollout plan, see `Extension::update_gate`.
     pub update_gate: crate::rollout::UpdateGate,
+    /// Asked per device instead of the switch alone, see
+    /// `Extension::protection_for`.
+    pub protection_for: crate::protection::ProtectionFor,
 }
 
 /// Ten years of alerts. A build that keeps a company's record for longer
@@ -152,6 +155,7 @@ impl AppState {
             binary_install: tokio::sync::Mutex::new(()),
             alert_retain_max_days: || ALERT_RETAIN_MAX_DAYS,
             update_gate: |_, _| crate::rollout::Gate::Follow,
+            protection_for: |_, all| all,
         }
     }
 

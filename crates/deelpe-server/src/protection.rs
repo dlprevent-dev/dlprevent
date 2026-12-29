@@ -225,6 +225,11 @@ async fn alert(
     Ok(())
 }
 
+/// Is this device protected, given the switch for all of them? A build that
+/// decides per device brings its own, see `Extension::protection_for`. Asked
+/// on every report, so it answers from memory.
+pub type ProtectionFor = fn(Uuid, bool) -> bool;
+
 /// Release a device from now on. `None`: no such agent, or a revoked one.
 pub async fn maintain(pool: &PgPool, id: Uuid, minutes: i64) -> Result<Option<DateTime<Utc>>> {
     Ok(sqlx::query_scalar(
@@ -241,18 +246,23 @@ pub async fn maintain(pool: &PgPool, id: Uuid, minutes: i64) -> Result<Option<Da
 /// out: a closed lid looks exactly the same, and an alarm every evening is
 /// one nobody reads. For them there is the notice by mail (`mail::run`) and
 /// the event the agent sends when it is back.
-async fn silent(pool: &PgPool, grace_mins: i64) -> Result<u64> {
+async fn silent(pool: &PgPool, grace_mins: i64, protected: impl Fn(Uuid) -> bool) -> Result<u64> {
+    let devices: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM agents WHERE revoked_at IS NULL")
+        .fetch_all(pool)
+        .await?;
+    let devices: Vec<Uuid> = devices.into_iter().filter(|id| protected(*id)).collect();
     Ok(sqlx::query(
         "INSERT INTO alerts (kind, agent_id, origin_name, external_id, at, verdict, reason, detail) \
          SELECT 'tamper', id, name, 'tamper:silent:' || extract(epoch FROM last_seen)::bigint, last_seen, 'tamper', \
                 'The agent fell silent without signing off: stopped by force, or the machine lost power or network', \
                 '{\"tamper\": \"silent\"}' \
-         FROM agents WHERE revoked_at IS NULL AND signed_off IS NULL AND kind IN ('linux', 'windows_server') \
+         FROM agents WHERE id = ANY($2) AND revoked_at IS NULL AND signed_off IS NULL AND kind IN ('linux', 'windows_server') \
            AND status->>'protection' IN ('locked', 'failed') \
            AND GREATEST(last_seen, maintenance_until) < now() - ($1::bigint * interval '1 minute') \
          ON CONFLICT (COALESCE(agent_id, source_id), external_id) DO NOTHING",
     )
     .bind(grace_mins)
+    .bind(devices)
     .execute(pool)
     .await?
     .rows_affected())
@@ -268,12 +278,11 @@ pub async fn run(state: Shared, stop: CancellationToken) -> Result<()> {
         let pass = async {
             let grace = db::setting_i64(&state.pool, "notify_agent_down_mins", 10).await?;
             // After our own downtime every agent looks silent at first.
-            if Utc::now() - started < Duration::minutes(grace)
-                || !db::setting_bool(&state.pool, SETTING, false).await?
-            {
+            if Utc::now() - started < Duration::minutes(grace) {
                 return anyhow::Ok(());
             }
-            silent(&state.pool, grace).await?;
+            let all = db::setting_bool(&state.pool, SETTING, false).await?;
+            silent(&state.pool, grace, |id| (state.protection_for)(id, all)).await?;
             Ok(())
         };
         if let Err(e) = pass.await {
@@ -462,24 +471,42 @@ mod tests {
     #[sqlx::test(migrations = "./migrations")]
     async fn silence_alarms_once_and_not_after_a_goodbye(pool: PgPool) {
         enrolled(&pool).await;
-        assert_eq!(silent(&pool, 10).await.unwrap(), 0, "still reporting");
+        assert_eq!(
+            silent(&pool, 10, |_| true).await.unwrap(),
+            0,
+            "still reporting"
+        );
         let back = |sql: &'static str| sqlx::query(sql).execute(&pool);
         back(
             "UPDATE agents SET last_seen = now() - interval '20 minutes', signed_off = 'shutdown'",
         )
         .await
         .unwrap();
-        assert_eq!(silent(&pool, 10).await.unwrap(), 0, "it said goodbye");
+        assert_eq!(
+            silent(&pool, 10, |_| true).await.unwrap(),
+            0,
+            "it said goodbye"
+        );
         back(
             "UPDATE agents SET signed_off = NULL, maintenance_until = now() - interval '1 minute'",
         )
         .await
         .unwrap();
-        assert_eq!(silent(&pool, 10).await.unwrap(), 0, "just released");
+        assert_eq!(
+            silent(&pool, 10, |_| true).await.unwrap(),
+            0,
+            "just released"
+        );
         back("UPDATE agents SET maintenance_until = NULL")
             .await
             .unwrap();
-        assert_eq!(silent(&pool, 10).await.unwrap(), 1);
-        assert_eq!(silent(&pool, 10).await.unwrap(), 0, "once per silence");
+        let none = |_| false;
+        assert_eq!(silent(&pool, 10, none).await.unwrap(), 0, "not protected");
+        assert_eq!(silent(&pool, 10, |_| true).await.unwrap(), 1);
+        assert_eq!(
+            silent(&pool, 10, |_| true).await.unwrap(),
+            0,
+            "once per silence"
+        );
     }
 }

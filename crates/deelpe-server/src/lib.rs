@@ -74,6 +74,9 @@ pub struct Extension {
     /// Which devices get a new agent program first and which wait, before the
     /// rollout plan is asked.
     pub update_gate: Option<rollout::UpdateGate>,
+    /// Which devices are under tamper protection, given the switch for all of
+    /// them.
+    pub protection_for: Option<protection::ProtectionFor>,
 }
 
 #[derive(Parser, Debug)]
@@ -173,6 +176,9 @@ pub async fn run(ext: Extension) -> Result<()> {
     }
     if let Some(gate) = ext.update_gate {
         state.update_gate = gate;
+    }
+    if let Some(protection_for) = ext.protection_for {
+        state.protection_for = protection_for;
     }
     let state = Arc::new(state);
 

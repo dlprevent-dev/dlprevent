@@ -555,7 +555,7 @@
 {/if}
 
 {#if tab === 'protection' && admin}
-  <Protection {agents} enabled={guarded.data?.enabled} onchange={guarded.reload} onshow={showDevice} />
+  <Protection {agents} enabled={guarded.data?.enabled} onchange={() => { guarded.reload(); load(); }} onshow={showDevice} />
 {/if}
 
 {#if tab === 'devices'}
@@ -649,7 +649,7 @@
                     <button class="btn sm danger" onclick={() => deleteAgent(a)}>Delete</button>
                   {:else}
                     {#if canFinishLearning(a)}<button class="btn sm" disabled={!!a.learn_confirm_requested} onclick={() => finishLearning(a)}>{a.learn_confirm_requested ? 'Finishing…' : 'Finish learning'}</button>{/if}
-                    {#if guarded.data?.enabled && canProtect(a)}<button class="btn sm" onclick={() => (releasing = a)}>{releasedUntil(a) ? 'Maintenance…' : 'Release…'}</button>{/if}
+                    {#if a.tamper_protection && canProtect(a)}<button class="btn sm" onclick={() => (releasing = a)}>{releasedUntil(a) ? 'Maintenance…' : 'Release…'}</button>{/if}
                     <button class="btn sm danger" onclick={() => revoke(a)}>Revoke</button>
                   {/if}
                 </div>
@@ -660,7 +660,7 @@
                   <span class="k">Service running since</span><span>{fmtTime(a.status.started_at)}</span>
                   <span class="k">Learning phase</span><span>{a.status.learn_phase}{#if daysInReview(a.status) !== null} <span class="badge warn" title="Learning ended; the agent keeps unknown traffic silent until the phase is finished.">waiting for review {daysInReview(a.status)} d</span>{/if}</span>
                   <span class="k">Sensors</span><span>{#each a.status.sensors as s}<span class="badge {s.ok ? 'ok' : 'bad'}" title={s.error ?? ''}><span class="dot"></span> {s.name}</span> {/each}</span>
-                  {#if guarded.data?.enabled && canProtect(a)}
+                  {#if a.tamper_protection && canProtect(a)}
                     <span class="k">Tamper protection</span><span>{protectionText(a)}{#if releasedUntil(a)} <span class="badge warn">maintenance until {fmtTime(releasedUntil(a)!)}</span>{/if}{#if a.signed_off && !a.online}<div class="cell-2">{a.signed_off === 'shutdown' ? 'The machine was shut down.' : 'The agent was stopped.'}</div>{/if}</span>
                   {/if}
                   <span class="k">Protected folders</span><span>{#each a.status.watched as w}<div class="mono">{w}</div>{:else}<span class="muted">none</span>{/each}</span>
