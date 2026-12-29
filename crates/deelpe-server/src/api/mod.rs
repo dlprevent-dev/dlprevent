@@ -316,8 +316,8 @@ mod tests {
             ("Alert", db::ALERT_COLS, &[]),
             // Computed by the rule list from the reported shares.
             ("Rule", db::RULE_COLS, &["misses_endpoints"]),
-            // `online` is computed by `AgentView` from the last report.
-            ("Agent", db::AGENT_COLS, &["online"]),
+            // Both computed by `AgentView`.
+            ("Agent", db::AGENT_COLS, &["online", "tamper_protection"]),
             ("Source", db::SOURCE_COLS, &[]),
             // Second factor: computed, not selected as a column.
             ("UserRow", users::USER_COLS, &["totp_enabled", "passkeys"]),

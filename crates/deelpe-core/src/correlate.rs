@@ -17,7 +17,7 @@
 //!   history, caches), otherwise before long every process inherits a
 //!   touch.
 
-use crate::config::Config;
+use crate::config::{Config, SshClient};
 use crate::event::{AgentEvent, Event, FileAction, FileEvent, GuardEvent, NetEvent, ProcessRef};
 use crate::identity::ProcessIdentity;
 use crate::learn::Verdict;
@@ -502,6 +502,15 @@ fn write_target_counts(path: &Path) -> bool {
         .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
 }
 
+/// Deleting in Explorer is a move into here. It stays a copy of the folder
+/// (derived), so an upload out of the bin is found; but undoing the move would
+/// mean that nobody can delete anything.
+fn in_recycle_bin(path: &Path) -> bool {
+    let norm = crate::path::norm(&path.to_string_lossy());
+    norm.get(1..)
+        .is_some_and(|rest| rest.starts_with(":/$recycle.bin/s-1-"))
+}
+
 /// Stores that Windows and the programs keep **for themselves**. The
 /// counterpart to [`NEVER_DERIVED_PREFIXES`] and [`NEVER_DERIVED_INFIX`] on
 /// the Mac: there the infix `/Library/` covers both the system folders and
@@ -817,6 +826,7 @@ impl Correlator {
                         if self.cfg.is_watched(&f.path)
                             && !self.cfg.is_watched(target)
                             && write_target_counts(target)
+                            && !(f.action == FileAction::Rename && in_recycle_bin(target))
                         {
                             copy_hit = target.parent().map(Path::to_path_buf);
                         }
@@ -1802,7 +1812,7 @@ impl Correlator {
     fn on_blocked(
         &mut self,
         f: &FileEvent,
-        client: Option<IpAddr>,
+        client: Option<SshClient>,
         moved_out: Option<&str>,
     ) -> Option<Outcome> {
         self.remember_process(f);
@@ -1848,6 +1858,9 @@ impl Correlator {
             (Some(outcome), Some(target)) => {
                 format!("moved to {}, {outcome}", target.display())
             }
+            (None, Some(link)) => {
+                format!("open refused through the hard link {}", link.display())
+            }
             _ => "open refused".into(),
         };
         let alert = Alert {
@@ -1866,9 +1879,7 @@ impl Correlator {
             reason: Some(format!(
                 "{what}: {} is guarded{}",
                 folder.display(),
-                client
-                    .map(|ip| format!(", SFTP from {ip}"))
-                    .unwrap_or_default()
+                client.map(|c| format!(", {c}")).unwrap_or_default()
             )),
             volume: None,
             copy_to: None,
@@ -4868,6 +4879,15 @@ mod tests {
     }
 
     #[test]
+    fn deleting_in_explorer_is_not_a_move_out() {
+        let bin = |p: &str| in_recycle_bin(Path::new(p));
+        assert!(bin(r"C:\$Recycle.Bin\S-1-5-21-1-2-3-1001\$RAB12CD.docx"));
+        assert!(!bin(r"C:\$Recycle.Bin\x.docx"));
+        assert!(!bin(r"C:\Users\ann\$Recycle.Bin\S-1-5-21\x.docx"));
+        assert!(!bin("/srv/x"));
+    }
+
+    #[test]
     fn a_refused_open_is_a_denied_alert_without_a_target() {
         let mut c = Correlator::new(Config {
             guarded: vec![crate::config::Guard {
@@ -4905,6 +4925,21 @@ mod tests {
             "{:?}",
             o2.via
         );
+        // Through another name of the file the finding says which.
+        let Event::Blocked(mut f, _) = blocked(
+            proc_named(33, Some(13), "/bin/cat", "cat"),
+            "/root/.ssh/id_ed25519",
+            now,
+        ) else {
+            unreachable!()
+        };
+        f.target = Some("/tmp/x".into());
+        let linked = c.ingest(&Event::Blocked(f, None)).unwrap();
+        assert_eq!(
+            linked.reason.as_deref(),
+            Some("open refused through the hard link /tmp/x: /root/.ssh is guarded")
+        );
+        assert_eq!(linked.target(), Target::Unknown);
         // A move out of the folder says where to and what became of it.
         let Event::Blocked(mut f, _) = blocked(
             proc_named(32, Some(12), "/bin/mv", "mv"),
@@ -4933,7 +4968,13 @@ mod tests {
             unreachable!()
         };
         let o3 = c
-            .ingest(&Event::Blocked(f, Some("192.168.1.9".parse().unwrap())))
+            .ingest(&Event::Blocked(
+                f,
+                Some(SshClient {
+                    ip: "192.168.1.9".parse().unwrap(),
+                    sftp: true,
+                }),
+            ))
             .unwrap();
         assert_eq!(
             o3.reason.as_deref(),

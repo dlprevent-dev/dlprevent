@@ -1,4 +1,4 @@
-//! Whose SFTP session is this? The client address behind a process, for the
+//! Whose SSH session is this? The client address behind a process, for the
 //! exceptions of a guarded folder ([`deelpe_core::config::GuardException`]).
 //!
 //! The address comes from the TCP socket of the SSH session, never from
@@ -15,6 +15,7 @@
 //! open, see [`super::guard`].
 
 use super::fanotify::{cmdline, parse_ppid, readlink};
+use deelpe_core::config::SshClient;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::os::unix::fs::MetadataExt;
@@ -33,8 +34,9 @@ const SSHD: &[&str] = &[
     "/usr/lib/openssh/sshd-session",
     "/usr/libexec/openssh/sshd-session",
 ];
-/// Ancestors asked: a shell or two between the session and `sftp-server`.
-const DEPTH: usize = 8;
+/// Ancestors asked. Between the session and the program lie shells, `sudo`
+/// and scripts that call each other.
+const DEPTH: usize = 32;
 
 /// Sessions remembered at most; beyond that all are asked again.
 const MAX_SESSIONS: usize = 1024;
@@ -49,30 +51,34 @@ const MAX_SESSIONS: usize = 1024;
 pub(super) struct Clients(HashMap<(u32, u64), IpAddr>);
 
 impl Clients {
-    /// The client of the SFTP session this process serves. `None` for
-    /// anything that is not an SFTP server.
-    pub(super) fn sftp(&mut self, pid: u32) -> Option<IpAddr> {
+    /// The client of the SSH session this process belongs to. `None` for
+    /// everything outside of one, and for what left it: a program that
+    /// detached hangs off PID 1, and so does `tmux`, where the next one to
+    /// attach may come from anywhere.
+    pub(super) fn of(&mut self, pid: u32) -> Option<SshClient> {
+        let sftp = serves_sftp(pid);
         let session = session_of(pid)?;
         let key = (session, start_time(session)?);
         if let Some(ip) = self.0.get(&key) {
-            return Some(*ip);
+            return Some(SshClient { ip: *ip, sftp });
         }
         let ip = client_of(session)?;
         if self.0.len() >= MAX_SESSIONS {
             self.0.clear();
         }
         self.0.insert(key, ip);
-        Some(ip)
+        Some(SshClient { ip, sftp })
     }
 }
 
-/// The root-owned process of the SSH session an SFTP server belongs to.
+fn serves_sftp(pid: u32) -> bool {
+    runs(pid, SFTP_SERVER)
+        || (runs(pid, SSHD)
+            && cmdline(pid).is_some_and(|c| c.trim_end().ends_with("@internal-sftp")))
+}
+
+/// The root-owned process of the SSH session a program belongs to.
 fn session_of(pid: u32) -> Option<u32> {
-    let sftp = runs(pid, SFTP_SERVER)
-        || (runs(pid, SSHD) && cmdline(pid)?.trim_end().ends_with("@internal-sftp"));
-    if !sftp {
-        return None;
-    }
     let mut p = parse_ppid(&status(pid)?)?;
     for _ in 0..DEPTH {
         if p <= 1 {
@@ -273,9 +279,9 @@ mod tests {
     }
 
     #[test]
-    fn a_test_run_is_not_an_sftp_server() {
+    fn a_program_outside_of_a_session_has_no_client() {
         let mut c = Clients::default();
-        assert_eq!(c.sftp(std::process::id()), None);
+        assert_eq!(c.of(1), None);
         assert!(c.0.is_empty());
     }
 

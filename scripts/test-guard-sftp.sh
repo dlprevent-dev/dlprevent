@@ -120,4 +120,45 @@ if command -v ausearch >/dev/null; then
     fi
     echo "  no SELinux denial ($(getenforce))"
 fi
-echo "open guard SFTP exception passed"
+
+# From client 1 or 2: a command on the server, as guardext over ssh.
+over_ssh() { local n=$1; shift; ip netns exec "guard$n" timeout 30 ssh "${opts[@]}" "guardext@10.77.$n.1" "$@" 2>/dev/null; }
+sed -i 's/"protocol":"sftp"/"protocol":"ssh"/' /etc/deelpe/config.json
+systemctl restart deelpe
+sleep 3
+echo "guarded, every program over SSH allowed from the network of client 1:"
+every let_in 1
+every kept_out 2
+kept_out 2 "${faked[@]}"
+kept_out 2 -P 2222 guardext@127.0.0.1
+over_ssh 1 cat "$dir/guard/key" | cmp - "$dir/key.ref"
+over_ssh 1 "bash -c 'bash -c \"cat $dir/guard/key; true\"; true'" | cmp - "$dir/key.ref"
+echo "  passes: cat over ssh from client 1, also below two shells"
+refused_over_ssh() {
+    if over_ssh "$@" | grep -q private; then echo "passes, should be refused: $*" >&2; exit 1; fi
+    echo "  refused: client $*"
+}
+refused_over_ssh 2 cat "$dir/guard/key"
+refused_over_ssh 2 "SSH_CONNECTION='10.77.1.7 1 10.77.1.1 22' cat $dir/guard/key"
+# Detached: no longer below the session, whoever started it.
+over_ssh 1 "setsid -f sh -c 'sleep 1; cat $dir/guard/key > /tmp/guard-detached.$$'" || true
+sleep 3
+if grep -qs private "/tmp/guard-detached.$$"; then echo "a detached program passed" >&2; exit 1; fi
+rm -f "/tmp/guard-detached.$$"
+echo "  refused: a program that left the session"
+if cat "$dir/guard/key" 2>/dev/null; then echo "the console passed" >&2; exit 1; fi
+echo "  refused: the console"
+# A move ends at once. It must not be undone for a client who may do it.
+mkdir -m777 "$dir/out"
+over_ssh 1 "cd $dir/guard && for i in \$(seq 20); do echo private > m\$i; mv m\$i ../out/; done"
+sleep 2
+echo "  moved out by client 1 and left there: $(ls "$dir/out" | wc -l) of 20"
+[[ $(ls "$dir/out" | wc -l) == 20 ]]
+rm -rf "$dir/out"/*
+over_ssh 2 "mv $dir/guard/up $dir/out/" || true
+sleep 1
+[[ -z $(ls "$dir/out") && -e $dir/guard/up ]]
+echo "  moved back: client 2"
+grep -qF "open refused: $dir/guard is guarded, SSH from 10.77.2.7" /var/lib/deelpe/alerts.jsonl
+echo "  the alert names SSH from 10.77.2.7"
+echo "open guard SFTP and SSH exceptions passed"

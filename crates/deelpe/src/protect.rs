@@ -120,7 +120,7 @@ fn immutable(path: &Path, on: bool) -> Result<bool> {
 
 /// `/proc/self/exe` of a file that was replaced ends in " (deleted)"; then
 /// the new one under the old name is what has to be locked.
-fn program() -> PathBuf {
+pub fn program() -> PathBuf {
     std::env::current_exe()
         .unwrap_or_default()
         .to_string_lossy()
@@ -175,10 +175,13 @@ impl Platform for Linux {
         for path in files() {
             note(&path.display().to_string(), immutable(&path, true));
         }
+        // No lock, only the reports: without them the device is protected.
+        crate::audit::set_rules(true);
         out
     }
 
     fn unlock(&mut self) {
+        crate::audit::set_rules(false);
         self.open_files();
         if std::fs::remove_file(DROP_IN).is_ok() {
             if let Err(e) = systemctl(&["daemon-reload"]) {
@@ -210,10 +213,10 @@ impl Platform for Linux {
 /// Who is behind an attempt.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Caller {
-    uid: u32,
+    pub uid: u32,
     /// The account that signed in. It stays through `sudo` and `su`. A process
     /// that never had one may pick it, so `uid` is always named as well.
-    login: Option<u32>,
+    pub login: Option<u32>,
 }
 
 impl Caller {
@@ -444,7 +447,7 @@ pub fn weakened(command: &str) -> String {
 
 /// Somebody else's words for the dashboard: a command line can be megabytes
 /// long and hold anything.
-fn readable(text: &str) -> String {
+pub fn readable(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(200).collect()
 }
 

@@ -1,6 +1,8 @@
 //! de-el-pe: one binary. `deelpe daemon` is the root service, everything
 //! else is CLI.
 
+#[cfg(target_os = "linux")]
+mod audit;
 mod cage;
 #[cfg(target_os = "linux")]
 mod copies;

@@ -8,9 +8,8 @@
 //! happens. Before, all of this sat in `windows::etw`, a module `cargo
 //! check` on a dev machine does not even read.
 
-use deelpe_core::config::Guard;
+use deelpe_core::config::{Guard, SshClient};
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, Instant};
@@ -158,14 +157,14 @@ pub fn guarded() -> Vec<Guard> {
 /// Refuse this open? `chain` yields the command lines of the process and
 /// its ancestors; it is only asked for a path under a guard that names
 /// programs, because every call costs reads in `/proc`. `client` yields the
-/// address of the SFTP client, `None` in any doubt; it is only asked when a
+/// client of the SSH session, `None` in any doubt; it is only asked when a
 /// guard with an exception is about to refuse.
 ///
 /// Fails open: a poisoned lock refuses nothing.
 pub fn refuses(
     path: &str,
     chain: impl FnOnce() -> Vec<String>,
-    client: impl FnOnce() -> Option<IpAddr>,
+    client: impl FnOnce() -> Option<SshClient>,
 ) -> bool {
     let Ok(g) = GUARDED.read() else { return false };
     refuse(&g, path, chain, client)
@@ -196,7 +195,7 @@ fn refuse(
     list: &[(String, Guard)],
     path: &str,
     chain: impl FnOnce() -> Vec<String>,
-    client: impl FnOnce() -> Option<IpAddr>,
+    client: impl FnOnce() -> Option<SshClient>,
 ) -> bool {
     let path = deelpe_core::path::norm(path);
     let commands = std::cell::LazyCell::new(chain);
@@ -210,8 +209,41 @@ fn refuse(
                         .iter()
                         .any(|w| !w.is_empty() && cmd.contains(w.as_str()))
                 }))
-            && !g.exceptions.iter().any(|e| e.covers_sftp(*client))
+            && !g.exceptions.iter().any(|e| e.covers(*client))
     })
+}
+
+/// So long a file that was moved out of a protected folder is followed.
+const FOLLOW: Duration = Duration::from_secs(60);
+
+/// Files that left a protected folder, by the name they have now.
+///
+/// ETW tells of a move up to a second late. By then `move a b & move b c` is
+/// through, and the second one, from outside to outside, would say nothing
+/// about where the file comes from.
+#[derive(Default)]
+pub struct Moves(HashMap<String, (String, Instant)>);
+
+impl Moves {
+    /// Is this the name of such a file?
+    pub fn knows(&self, path: &str) -> bool {
+        !self.0.is_empty() && self.0.contains_key(&deelpe_core::path::norm(path))
+    }
+
+    /// A file was moved: the name it had in the protected folder, or the one
+    /// it just had if it never was in one.
+    pub fn follow(&mut self, from: String, to: &str, wanted: impl Fn(&str) -> bool) -> String {
+        self.0.retain(|_, (_, at)| at.elapsed() < FOLLOW);
+        let origin = match self.0.remove(&deelpe_core::path::norm(&from)) {
+            Some((origin, _)) => origin,
+            None => from,
+        };
+        if wanted(&origin) && !wanted(to) {
+            let entry = (origin.clone(), Instant::now());
+            self.0.insert(deelpe_core::path::norm(to), entry);
+        }
+        origin
+    }
 }
 
 /// Who recently read from a protected folder.
@@ -324,7 +356,7 @@ mod tests {
     }
 
     /// A guard without an exception never asks who the client is.
-    fn nobody() -> Option<IpAddr> {
+    fn nobody() -> Option<SshClient> {
         panic!("no exception, no client")
     }
 
@@ -412,7 +444,13 @@ mod tests {
 
     #[test]
     fn an_exception_lets_its_clients_through_its_own_guard_only() {
-        let from = |ip: &str| Some(ip.parse().unwrap());
+        let over = |ip: &str, sftp| {
+            Some(SshClient {
+                ip: ip.parse().unwrap(),
+                sftp,
+            })
+        };
+        let from = |ip| over(ip, true);
         let mut g = guards();
         g[1].1.exceptions = vec![GuardException {
             protocol: GuardProtocol::Sftp,
@@ -424,6 +462,14 @@ mod tests {
         }
         for ip in ["10.0.6.7", "2001:db9::7"] {
             assert!(refuse(&g, file, Vec::new, || from(ip)), "{ip}");
+        }
+        assert!(refuse(&g, file, Vec::new, || None), "client unknown");
+        // `cat` in a session of the same client: only if it says so.
+        assert!(refuse(&g, file, Vec::new, || over("10.0.5.7", false)));
+        g[1].1.exceptions[0].protocol = GuardProtocol::Ssh;
+        for sftp in [false, true] {
+            assert!(!refuse(&g, file, Vec::new, || over("10.0.5.7", sftp)));
+            assert!(refuse(&g, file, Vec::new, || over("10.0.6.7", sftp)));
         }
         assert!(refuse(&g, file, Vec::new, || None), "client unknown");
         // A second guard over the same folder knows no exception.
@@ -439,6 +485,20 @@ mod tests {
         g.pop();
         g[1].1.exceptions[0].protocol = GuardProtocol::Unknown;
         assert!(refuse(&g, file, Vec::new, || from("10.0.5.7")));
+    }
+
+    #[test]
+    fn a_file_moved_twice_still_comes_from_the_protected_folder() {
+        let wanted = |p: &str| p.starts_with(r"C:\GL\");
+        let mut m = Moves::default();
+        let mut step = |from: &str, to: &str| m.follow(from.into(), to, wanted);
+        assert_eq!(step(r"C:\GL\a", r"C:\x\a"), r"C:\GL\a");
+        assert_eq!(step(r"C:\X\A", r"C:\y\b"), r"C:\GL\a");
+        // Put back: nothing to follow any more.
+        assert_eq!(step(r"C:\y\b", r"C:\GL\a"), r"C:\GL\a");
+        assert_eq!(step(r"C:\y\b", r"C:\z\b"), r"C:\y\b");
+        assert_eq!(step(r"C:\other", r"C:\z\c"), r"C:\other");
+        assert!(!m.knows(r"C:\z\c") && !m.knows(r"C:\x\a"));
     }
 
     /// Flooding the table must not make the service grow.

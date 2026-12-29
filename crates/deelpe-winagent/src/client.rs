@@ -23,11 +23,11 @@ use deelpe_core::content::{ContentRule, Egress};
 use deelpe_core::correlate::Correlator;
 #[cfg(windows)]
 use deelpe_core::correlate::{Outcome, Target};
-use deelpe_core::event::Event;
+use deelpe_core::event::{Event, FileAction};
 use deelpe_core::extract::Inspector;
 use deelpe_core::learn::Learner;
 use deelpe_core::session::Session;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tracing::{info, warn};
@@ -365,7 +365,12 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
                     if matches!(a.target(), Target::Volume(_) | Target::Copy(_))
                         && !checker.rules.read().await.is_empty() =>
                 {
-                    Some((f.clone(), a.clone()))
+                    let mut file = f.clone();
+                    // Of a move only the new name is left to read.
+                    if let (FileAction::Rename, Some(target)) = (&f.action, &f.target) {
+                        file.path = target.clone();
+                    }
+                    Some((file, a.clone()))
                 }
                 _ => None,
             };
@@ -942,7 +947,13 @@ struct EndpointEnforcer<'a> {
 
 impl deelpe_core::pipeline::Enforcer for EndpointEnforcer<'_> {
     fn delete_copy(&self, alert: &deelpe_core::correlate::Alert) -> String {
-        match copy_action(self.cfg, alert) {
+        let action = copy_action(self.cfg, alert);
+        if let Event::File(f) = self.ev {
+            if let (FileAction::Rename, Some(target)) = (&f.action, &f.target) {
+                return self.undo_move(action, &f.path, target);
+            }
+        }
+        match action {
             CopyAction::Report => return "copy reported only".into(),
             CopyAction::Quarantine => {
                 #[cfg(windows)]
@@ -966,9 +977,13 @@ impl deelpe_core::pipeline::Enforcer for EndpointEnforcer<'_> {
                 // The spelling is not enough (pentest 8840/0004): through a
                 // junction a path outside can lead into the share. Lock and
                 // delete decide on where the file really lies, see `enforce`.
-                let cfg = self.cfg.clone();
-                let protected: crate::enforce::Protected =
-                    std::sync::Arc::new(move |p: &std::path::Path| cfg.is_watched(p));
+                let protected = self.protected();
+                // The original comes first, but only if this is a copy of it.
+                let source = alert
+                    .files
+                    .first()
+                    .filter(|s| s.file_name() == path.file_name())
+                    .map(PathBuf::as_path);
                 use crate::enforce::Outcome;
                 let locked = match crate::enforce::lock_copy(path, &protected) {
                     Ok(Outcome::Refused(real)) => {
@@ -980,17 +995,29 @@ impl deelpe_core::pipeline::Enforcer for EndpointEnforcer<'_> {
                     Ok(Outcome::Gone) => return "copy already gone".into(),
                     other => other,
                 };
-                match crate::enforce::delete_copy(path, &protected) {
+                match crate::enforce::delete_copy(path, source, &protected) {
                     Ok(Outcome::Refused(real)) => format!(
                         "copy NOT deleted: it leads into the protected folder ({})",
                         real.display()
                     ),
                     Ok(Outcome::Gone) => "copy already gone".into(),
                     Ok(Outcome::Done) => "copy deleted".into(),
+                    Ok(Outcome::OnlyOne) => format!(
+                        "copy {}, NOT deleted: the original is gone, this is the only one left",
+                        if locked.is_ok() {
+                            "locked"
+                        } else {
+                            "NOT locked"
+                        }
+                    ),
                     // The copier still holds the file open; keep trying in
                     // the background. Until then nobody gets at it any more.
                     Err(e) => {
-                        crate::enforce::delete_copy_later(path.to_path_buf(), protected);
+                        crate::enforce::delete_copy_later(
+                            path.to_path_buf(),
+                            source.map(PathBuf::from),
+                            protected,
+                        );
                         match locked {
                             Ok(_) => format!("copy locked, deletion pending ({e})"),
                             Err(le) => {
@@ -1004,9 +1031,39 @@ impl deelpe_core::pipeline::Enforcer for EndpointEnforcer<'_> {
     }
 }
 
+impl EndpointEnforcer<'_> {
+    fn protected(&self) -> crate::enforce::Protected {
+        let cfg = self.cfg.clone();
+        std::sync::Arc::new(move |p: &std::path::Path| cfg.is_watched(p))
+    }
+
+    /// A move leaves no copy to take away, only the one file. It goes back,
+    /// whether the rule says quarantine or delete.
+    fn undo_move(&self, action: CopyAction, from: &Path, to: &Path) -> String {
+        use crate::enforce::{put_back, put_back_later, Outcome};
+        if action == CopyAction::Report {
+            return "move reported only".into();
+        }
+        let protected = self.protected();
+        match put_back(from, to, &protected) {
+            Ok(Outcome::Done) => "moved back".into(),
+            Ok(Outcome::Refused(real)) => {
+                format!("NOT moved back: the target leads to {}", real.display())
+            }
+            // Windows announces a move before it knows whether it succeeds.
+            Ok(_) if from.exists() => "nothing was moved".into(),
+            Ok(_) => "NOT moved back: the file is no longer there".into(),
+            Err(e) => {
+                put_back_later(from.to_path_buf(), to.to_path_buf(), protected);
+                format!("not moved back yet, retrying ({e:#})")
+            }
+        }
+    }
+}
+
 /// The file that came into being outside the protected folder at this event.
-/// On `Copy`/`Rename` the target, on a plain write the written file itself —
-/// on Windows the sensor delivers only the second case.
+/// On `Copy` the target, on a plain write the written file itself — on Windows
+/// the sensor delivers only the second case.
 fn copied_file(ev: &Event) -> Option<&std::path::Path> {
     match ev {
         Event::File(f) => Some(f.target.as_deref().unwrap_or(&f.path)),
@@ -1024,6 +1081,129 @@ mod tests {
 
     const GL_DIR: &str = r"C:\Freigaben\GL";
     const GL_FILE: &str = r"C:\Freigaben\GL\Zahlen.xlsx";
+
+    /// From the move to the file back in its folder, with real events. Needs
+    /// an administrator, and ends the event session of an agent running here.
+    #[cfg(windows)]
+    #[ignore]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn live_moves_out_of_a_strict_folder_are_undone() {
+        let temp = std::fs::canonicalize(std::env::temp_dir()).unwrap();
+        let temp = temp.to_str().unwrap().trim_start_matches(r"\\?\");
+        let dir = Path::new(temp).join(format!("deelpe-live-{}", std::process::id()));
+        let (gl, out) = (dir.join("GL"), dir.join("out"));
+        std::fs::create_dir_all(gl.join("sub")).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        let strict = Strict {
+            path: gl.clone(),
+            enforce: true,
+            ..Default::default()
+        };
+        let cfg = Config::for_endpoint(vec![gl.clone()], vec![strict], 1);
+        deelpe_sensors::set_watched(deelpe_sensors::Watch::Folders {
+            paths: &[gl.display().to_string()],
+            taint_ttl: std::time::Duration::from_secs(60),
+        });
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4096);
+        for spec in deelpe_sensors::platform_sensors() {
+            let tx = tx.clone();
+            tokio::spawn(async move { (spec.make)(3).run(tx).await });
+        }
+        let said = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let (log, live) = (said.clone(), cfg.clone());
+        tokio::spawn(async move {
+            let mut corr = Correlator::new(live.clone());
+            let mut learner = Learner::new(1, Utc::now());
+            while let Some(ev) = rx.recv().await {
+                let Some(o) = corr.ingest(&ev) else { continue };
+                let judged =
+                    deelpe_core::pipeline::judge(&mut learner, &Default::default(), o, Utc::now());
+                let Some((mut j, _)) = judged else { continue };
+                let enforcer = EndpointEnforcer {
+                    ev: &ev,
+                    cfg: &live,
+                    live: None,
+                };
+                deelpe_core::pipeline::enforce(&live, &mut j, &enforcer);
+                let line = j.into_alert().reason.unwrap_or_default();
+                println!("{line}");
+                log.lock().unwrap().push(line);
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+
+        let shell = |command: String| {
+            println!("> {command}");
+            let ok = std::process::Command::new("powershell")
+                .args(["-NoProfile", "-Command", &command])
+                .status()
+                .unwrap();
+            assert!(ok.success(), "{command}");
+        };
+        let (from, to) = (gl.display().to_string(), out.display().to_string());
+        let explorer = format!(
+            "$s = New-Object -ComObject Shell.Application; \
+             $s.NameSpace('{to}').MoveHere('{from}\\e.txt', 20); Start-Sleep 1"
+        );
+        let ways = [
+            ("a.txt", format!("cmd /c move '{from}\\a.txt' '{to}\\'")),
+            ("b.txt", format!("Move-Item '{from}\\b.txt' '{to}\\other.txt'")),
+            (
+                "c.txt",
+                format!("cmd /c mklink /J '{to}\\j' '{to}'; cmd /c move '{from}\\c.txt' '{to}\\j\\c.txt'"),
+            ),
+            (
+                "d.txt",
+                format!("cmd /c move '{from}\\d.txt' '{to}\\d1.txt'; cmd /c move '{to}\\d1.txt' '{to}\\d2.txt'"),
+            ),
+            ("e.txt", explorer),
+            ("sub", format!("cmd /c move '{from}\\sub' '{to}\\sub'")),
+        ];
+        std::fs::write(gl.join("sub").join("x.txt"), "x").unwrap();
+        for (name, command) in ways {
+            let file = gl.join(name);
+            if name != "sub" {
+                std::fs::write(&file, name).unwrap();
+            }
+            shell(command);
+            for _ in 0..50 {
+                if file.exists() {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            assert!(file.exists(), "{name} is not back");
+        }
+        assert!(gl.join("sub").join("x.txt").exists());
+        // Within the folder nothing is undone, and what is not from there stays.
+        std::fs::write(gl.join("k.txt"), "k").unwrap();
+        std::fs::write(out.join("own.txt"), "own").unwrap();
+        shell(format!("cmd /c move '{from}\\k.txt' '{from}\\sub\\k.txt'"));
+        shell(format!("cmd /c move '{to}\\own.txt' '{to}\\own2.txt'"));
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        assert!(gl.join("sub").join("k.txt").exists());
+        assert!(out.join("own2.txt").exists());
+        // To another volume a move is a copy, and the mover deletes the
+        // original: whatever happens to the copy, the content must survive.
+        if let Ok(other) = std::env::var("DEELPE_TEST_VOLUME") {
+            let names: Vec<_> = (0..10).map(|n| format!("v{n}.bin")).collect();
+            for (n, name) in names.iter().enumerate() {
+                std::fs::write(gl.join(name), vec![7u8; 1 + n * 4_000_000]).unwrap();
+            }
+            shell(format!("cmd /c move '{from}\\v*.bin' '{other}'"));
+            tokio::time::sleep(std::time::Duration::from_secs(13)).await;
+            for name in names {
+                assert!(
+                    gl.join(&name).exists() || Path::new(&other).join(&name).exists(),
+                    "{name} is lost"
+                );
+            }
+        }
+        let said = said.lock().unwrap().join("\n");
+        assert!(said.contains("moved back"), "{said}");
+        std::fs::remove_dir(out.join("j")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     /// Pentest 8840/0004: `mklink /J %USERPROFILE%\in C:\Share\GL`, then
     /// a tainted process writes `in\colleague.docx`. The path is spelled

@@ -1024,7 +1024,7 @@ Run `sudo bash scripts/test-agent-vm.sh` on a fresh, disposable VM with
 the package installed and Python 3 available. It checks that a same-name
 copy generates a denied alert and survives under a legacy rule, a local TCP
 listener becomes unreachable to the reader, and a guarded open fails.
-It first runs `scripts/test-guard-sftp.sh`, which checks the SFTP exception
+It first runs `scripts/test-guard-sftp.sh`, which checks the SFTP and SSH exceptions
 against the VM's own sshd with two clients in network namespaces and creates
 two temporary accounts for it. On 2026-12-23 that passed on Ubuntu 24.04 and
 on Rocky Linux 9.9 with SELinux enforcing, both ARM64.
@@ -1474,7 +1474,9 @@ protection, a [release](SERVER.md#releasing-a-device) first):
 backup server or an admin's workstation: one IP or network (`10.0.5.0/24`,
 `2001:db8::/32`) per line, no names and no ports. Every other program and
 every other client stays refused, `scp -O`, `rsync` and `ssh host cat`
-included. Locally:
+included. **Allow all programs over SSH from** lets those through as well:
+every program in an SSH session from a listed client, a shell and `sudo` in
+it included. Locally (`"ssh"` for all programs):
 
 ```json
 "guarded": [{ "path": "/srv/payroll", "processes": [],
@@ -1485,6 +1487,14 @@ included. Locally:
   `sftp-server` and `internal-sftp`.
 - An exception lifts the refusal of its own rule. Another guard over the same
   folder still refuses.
+- A program belongs to the session as long as it descends from it. One that
+  detached (`nohup … &` after the logout, `setsid -f`, `tmux`, `screen`)
+  does not, and is refused: whoever attaches to a `tmux` may come from
+  anywhere. The same goes for the console, cron and services, and for access
+  that does not run through SSH, such as Samba and NFS.
+- The exception trusts the account on the client's machine and the account on
+  the server alike. Two sessions of the same user are not separated from
+  each other: one can start programs through the other (`ptrace`).
 - The address is read from the connection of the SSH session, for OpenSSH as
   Debian, Ubuntu and EL9 install it. If it cannot be told, the open is
   refused. An address says where a connection comes from, not who it is:
@@ -1495,15 +1505,26 @@ included. Locally:
   itself.
 - The guard refuses **opens**, so for all others uploads into the folder fail
   as well as downloads. A file moved out of the folder by a program that may
-  not open it there is [moved back](#linux-moves-and-removable-storage). If the
-  guard names programs, one that ends at once, like `mv`, may no longer be
-  recognized and keeps the file. Listing, deleting, hard links and renaming
-  within the folder are not covered.
-- Needs agent 0.3.6 or newer. An older one refuses the listed clients too, so
-  upgrade agents first.
+  not open it there is [moved back](#linux-moves-and-removable-storage). `mv`
+  is asked who it is when it starts; another program that ends right after
+  the move may be gone by then. A listed client finds the file back in the
+  folder in that case, and a guard that names programs leaves it outside.
+  Listing, deleting and renaming within the folder are not covered.
+- A **hard link** does not get around the guard: a file with a second name
+  elsewhere is refused under that name as well, also after the guarded one
+  was deleted (until the agent restarts), and the alert says `open refused
+  through the hard link …`. The link itself stays. An open in the very
+  moment of the link can be faster, and a link to a file that has been in the
+  folder for less than 30 s is found with that delay. It works the other way
+  round, too: a file from elsewhere that somebody links **into** the folder
+  is refused everywhere. Keep `fs.protected_hardlinks` at 1, the default, so
+  users can link only files they own or may write to.
+- Needs agent 0.3.6 or newer, all programs over SSH one newer than 0.5.1. An
+  older one refuses the listed clients too, so upgrade agents first.
 
-The alert of a refused SFTP open names the client: `open refused:
-/srv/payroll is guarded, SFTP from 192.168.1.9`.
+The alert of an open refused in an SSH session names the client: `open
+refused: /srv/payroll is guarded, SFTP from 192.168.1.9`, or `SSH from …` for
+other programs.
 
 On Ubuntu 24.04 ARM64 we saved an empty-list guard in the dashboard and
 verified that `cat` failed. Disabling it restored access while a local

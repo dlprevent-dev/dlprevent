@@ -491,7 +491,7 @@ every upload whatever folder it comes from.
 An adversarial run on 2026-09-07 tried 14 ways out of a strict folder. Six
 were caught and the copy deleted (`copy`, `xcopy`, `robocopy`, `Copy-Item`,
 `File::Copy`, `Get-Content|Set-Content` — each under the same file name).
-**Eight got through:**
+**Eight got through**, seven of them still do:
 
 | Way | Why it gets through |
 |---|---|
@@ -499,10 +499,28 @@ were caught and the copy deleted (`copy`, `xcopy`, `robocopy`, `Copy-Item`,
 | `type source > target` | the target is opened before the source has been read |
 | **ZIP** (`Compress-Archive`) | contents leave under a new name |
 | **base64** | likewise, plus a changed format |
-| `move` on the same volume | a pure rename, no data events |
 | **alternate data stream** | the stream path is not covered |
 | `\\127.0.0.1\c$\…` | the write goes through the SMB redirector |
 | a target folder starting with a dot | was a Unix rule; since fixed |
+
+The eighth was `move` on the same volume. An agent newer than 0.5.1 sees it and
+**moves the file back**, under a Delete as well as a Quarantine rule: a moved
+file is the only one there is, so it is never deleted. That goes for whole
+folders, for Explorer, for a target behind a junction and for a file moved
+twice in a row. Worth knowing:
+
+- It takes up to a second, and the file can be read until then. If somebody has
+  it open, the agent keeps trying for ten minutes. If the old name is taken by
+  then, the file comes back as `name (moved back 1).ext`.
+- On a file share the agent acts as the computer account. If that may not write
+  there, the alert says why the file was not moved back.
+- Deleting in Explorer is a move into the recycle bin and is left alone. An
+  upload from there is still found.
+- Not seen: a hard link (`mklink /H`), and a move into `AppData`,
+  `C:\ProgramData` and the other folders where programs keep their own files.
+- A move to **another volume** is a copy followed by a deletion. The agent
+  keeps the copy if the original is gone, locked for everybody but
+  administrators. Agents up to 0.5.1 deleted it, and the file was lost.
 
 On top of that there is the race: the copy exists for a second or two, and
 whoever uploads faster than the agent deletes has the data out.
@@ -666,8 +684,28 @@ it on, their attempts are alerts too: `systemctl stop`, `restart`, `disable`,
 it. The alert names the account, and after `sudo` or `su` also the one that
 signed in. One user gets one alert of a sort in ten minutes, and on a device
 without a connection they can fill at most half of the list, so that a loop
-does not hide what root does. A refused `kill` or write to the agent's files
-is not reported.
+does not hide what root does.
+
+A refused `kill` of the agent is an alert as well, and so is a refused attempt
+to open, change or delete a file in `/etc/deelpe`, in `/var/lib/deelpe` or the
+program itself. The kernel tells only its audit system about these, so while
+the protection is on the agent keeps five rules of its own in it (key
+`deelpe-refused` in `auditctl -l`). No `auditd` is needed, and rules of others
+are left alone. Know before you switch it on:
+
+- Machines with an audit log get more of it: calls refused with `EPERM` or
+  `EACCES` to users who signed in, about any file. The CIS benchmark asks for
+  the same rule. Above 600 a minute the agent takes its rules out until the
+  next minute, so a loop does not push other records out of the log.
+- Ubuntu and Debian start with auditing off. If no `auditd` runs, the agent
+  switches it on, and off again when the device is released. Until then the
+  kernel log shows audit messages, a few a second at most.
+- An `open` takes about a tenth longer while an audit rule exists, whoever set
+  it (measured on AlmaLinux 9, ARM64).
+- Not reported: a service account without a sign-in that tries a file **in**
+  the two folders, 32-bit programs, and anything on a machine whose audit
+  rules are locked (`auditctl -e 2`), or that runs `auditd` with auditing off.
+  The agent's log then says so. The access is refused all the same.
 
 ### Releasing a device
 

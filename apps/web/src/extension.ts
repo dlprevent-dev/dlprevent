@@ -16,3 +16,8 @@ export const banner: Component | null = null;
  *  build that lets some devices go first. None here. `onchange` reloads the
  *  rollout. */
 export const rolloutSteps: Component<{ agents: Agent[]; onchange: () => void }> | null = null;
+
+/** Below the switch under Agents, Protection, for a build that decides per
+ *  device (`Agent.tamper_protection`). None here. `enabled` is the switch for
+ *  all, `onchange` reloads the agents. */
+export const protectionDevices: Component<{ agents: Agent[]; enabled: boolean; onchange: () => void }> | null = null;

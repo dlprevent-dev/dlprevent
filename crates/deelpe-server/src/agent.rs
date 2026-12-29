@@ -663,15 +663,15 @@ async fn report(
         Some(g) => crate::api::guard::order(&st.pool, agent.id, g).await?,
         None => None,
     };
-    let protection =
-        crate::protection::receive(&st.pool, &agent, &r, settings.tamper_protection, |build| {
-            let is = |sha: &str| !deelpe_core::central::update_due(sha, build);
-            agent.update_sent_sha.as_deref().is_some_and(is)
-                || crate::binaries::self_replacing_platform(&agent.kind, arch)
-                    .and_then(|p| crate::binaries::staged(&st, p))
-                    .is_some_and(|(sha, _)| is(&sha))
-        })
-        .await?;
+    let protected = (st.protection_for)(agent.id, settings.tamper_protection);
+    let protection = crate::protection::receive(&st.pool, &agent, &r, protected, |build| {
+        let is = |sha: &str| !deelpe_core::central::update_due(sha, build);
+        agent.update_sent_sha.as_deref().is_some_and(is)
+            || crate::binaries::self_replacing_platform(&agent.kind, arch)
+                .and_then(|p| crate::binaries::staged(&st, p))
+                .is_some_and(|(sha, _)| is(&sha))
+    })
+    .await?;
     let config = AgentConfig {
         api_version: API_VERSION,
         generation: settings.generation,
@@ -1337,6 +1337,39 @@ mod report_tests {
         assert_eq!(sent(&pool).await, (None, None), "it runs it now");
         assert!(!crate::rollout::fleet(&st).await.unwrap()[0].outdated);
         std::fs::remove_dir_all(&st.data_dir).ok();
+    }
+
+    /// A build that decides per device overrules the switch for all of them,
+    /// in both directions.
+    #[sqlx::test]
+    async fn tamper_protection_can_be_decided_per_device(pool: PgPool) {
+        let fp = endpoint_with_a_rule(&pool).await;
+        let protected = async |all: bool, decide: crate::protection::ProtectionFor| {
+            db::set_setting(&pool, crate::protection::SETTING, serde_json::json!(all))
+                .await
+                .unwrap();
+            // A state of its own each time: the settings are held for seconds.
+            let base = state(pool.clone());
+            let mut st = crate::state::AppState::new(
+                pool.clone(),
+                base.pki.clone(),
+                false,
+                8444,
+                false,
+                base.data_dir.clone(),
+            );
+            st.protection_for = decide;
+            report_running(&std::sync::Arc::new(st), &fp, "0123456789ab")
+                .await
+                .config
+                .protection
+                .is_some()
+        };
+        let default = state(pool.clone()).protection_for;
+        assert!(protected(true, default).await);
+        assert!(!protected(false, default).await);
+        assert!(protected(false, |_, _| true).await);
+        assert!(!protected(true, |_, _| false).await);
     }
 
     /// An agent restarting into an update sends its last report without a

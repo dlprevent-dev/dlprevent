@@ -14,7 +14,7 @@ export interface Rule {
   allowed_groups: string[]; lockdown: boolean; strict: boolean; allow_destinations: string[]; enforce: boolean;
   windows_copy: 'report' | 'quarantine' | 'delete';
   linux_guard: string[] | null;
-  linux_guard_exceptions: { protocol: 'sftp'; from: string[] }[];
+  linux_guard_exceptions: { protocol: 'sftp' | 'ssh'; from: string[] }[];
   linux_copy: { action: 'report' | 'quarantine' | 'delete'; exempt_processes: string[]; user_dirs: boolean };
   hard_max_files: number; window_secs: number; ad_lock: boolean; enabled: boolean;
   created_at: string; updated_at: string;
@@ -56,6 +56,8 @@ export interface Agent {
   /** Reset to its image every night; enrolls again on every boot as the same agent. */
   non_persistent?: boolean;
   /** Released from tamper protection from..until; in the past once it is over. */
+  /** Meant to be under tamper protection. */
+  tamper_protection: boolean;
   maintenance_from?: string | null; maintenance_until?: string | null;
   /** How the agent said goodbye, `null` while it reports. */
   signed_off?: 'shutdown' | 'stopped' | null;

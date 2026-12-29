@@ -90,23 +90,48 @@ pub struct GuardException {
 #[serde(rename_all = "lowercase")]
 pub enum GuardProtocol {
     Sftp,
+    /// Every program in an SSH session of the client: its shell, `cat`,
+    /// `rsync`, and SFTP as well.
+    Ssh,
     /// From a newer central server. Lets nobody through, and does not cost
     /// this agent the rest of its rules.
     #[serde(other)]
     Unknown,
 }
 
+/// Who is at the other end of the SSH session a process belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SshClient {
+    pub ip: std::net::IpAddr,
+    /// The process is the session's SFTP server, not a program the user chose.
+    pub sftp: bool,
+}
+
+impl std::fmt::Display for SshClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let protocol = if self.sftp { "SFTP" } else { "SSH" };
+        write!(f, "{protocol} from {}", self.ip)
+    }
+}
+
 impl GuardException {
     /// Never without a known client.
-    pub fn covers_sftp(&self, client: Option<std::net::IpAddr>) -> bool {
-        self.protocol == GuardProtocol::Sftp && crate::allow::allows(&self.from, client, None)
+    pub fn covers(&self, client: Option<SshClient>) -> bool {
+        client.is_some_and(|c| {
+            let protocol = match self.protocol {
+                GuardProtocol::Sftp => c.sftp,
+                GuardProtocol::Ssh => true,
+                GuardProtocol::Unknown => false,
+            };
+            protocol && crate::allow::allows(&self.from, Some(c.ip), None)
+        })
     }
 
     /// Checked before it is stored, like [`crate::allow::validate`] — which
     /// also takes names and ports, and neither can ever match here.
     pub fn validate(&self) -> Result<(), String> {
         if self.protocol == GuardProtocol::Unknown {
-            return Err("An open guard exception knows the protocol sftp".into());
+            return Err("An open guard exception knows the protocols sftp and ssh".into());
         }
         if self.from.is_empty() {
             return Err("An open guard exception needs at least one address".into());
