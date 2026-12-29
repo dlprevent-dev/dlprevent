@@ -6,7 +6,7 @@
 //! is the only one there is.
 use super::client::Clients;
 use super::fanotify::{mount_points, mount_table, process_ref, read_events, Ctx, MARK_RESCAN};
-use super::guard::chain;
+use super::guard::caller;
 use crate::{filter, Sensor};
 use anyhow::{bail, ensure, Context, Result};
 use async_trait::async_trait;
@@ -29,10 +29,10 @@ use std::{
 use tokio::{io::unix::AsyncFd, sync::mpsc};
 
 pub struct Renames;
-type FsId = [u8; 8];
-type Mounts = HashMap<FsId, PathBuf>;
+pub(super) type FsId = [u8; 8];
+pub(super) type Mounts = HashMap<FsId, PathBuf>;
 
-fn mount_fd(path: &Path) -> io::Result<(File, FsId)> {
+pub(super) fn mount_fd(path: &Path) -> io::Result<(File, FsId)> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_DIRECTORY)
@@ -141,6 +141,24 @@ impl Sensor for Renames {
     }
 }
 
+/// The first event in the buffer: its header, its info records, the rest.
+pub(super) fn next_event(data: &[u8]) -> Result<(libc::fanotify_event_metadata, &[u8], &[u8])> {
+    let header = size_of::<libc::fanotify_event_metadata>();
+    ensure!(data.len() >= header, "truncated fanotify header");
+    let meta =
+        unsafe { std::ptr::read_unaligned(data.as_ptr().cast::<libc::fanotify_event_metadata>()) };
+    let len = meta.event_len as usize;
+    let start = meta.metadata_len as usize;
+    ensure!(
+        meta.vers == libc::FANOTIFY_METADATA_VERSION
+            && header <= start
+            && start <= len
+            && len <= data.len(),
+        "invalid fanotify metadata"
+    );
+    Ok((meta, &data[start..len], &data[len..]))
+}
+
 fn dispatch(
     mut data: &[u8],
     mounts: &Mounts,
@@ -148,23 +166,9 @@ fn dispatch(
     clients: &mut Clients,
     tx: &mpsc::Sender<Event>,
 ) -> Result<()> {
-    let header = size_of::<libc::fanotify_event_metadata>();
     while !data.is_empty() {
-        ensure!(data.len() >= header, "truncated FAN_RENAME header");
-        let meta = unsafe {
-            std::ptr::read_unaligned(data.as_ptr().cast::<libc::fanotify_event_metadata>())
-        };
-        let len = meta.event_len as usize;
-        let start = meta.metadata_len as usize;
-        ensure!(
-            meta.vers == libc::FANOTIFY_METADATA_VERSION
-                && header <= start
-                && start <= len
-                && len <= data.len(),
-            "invalid FAN_RENAME metadata"
-        );
-        let info = &data[start..len];
-        data = &data[len..];
+        let (meta, info, rest) = next_event(data)?;
+        data = rest;
         if meta.mask & libc::FAN_Q_OVERFLOW != 0 {
             filter::note_dropped();
             continue;
@@ -188,8 +192,8 @@ fn dispatch(
         let (old, new) = (path.to_string_lossy(), target.to_string_lossy());
         // Asked at once: the process may be gone in a moment, and an unknown
         // client is no exception.
-        let client = LazyCell::new(|| clients.sftp(pid));
-        let refused = |path: &str| filter::refuses(path, || chain(pid), || *client);
+        let caller = LazyCell::new(|| caller(pid, clients));
+        let refused = |path: &str| filter::refuses(path, || caller.chain.clone(), || caller.client);
         let guarded = refused(&old) && !refused(&new);
         if !guarded && !filter::wanted(&old) && !filter::wanted(&new) {
             continue;
@@ -212,7 +216,7 @@ fn dispatch(
         let event = if guarded {
             // Not left to the service: until the file is back, anybody opens it.
             let outcome = put_back(&f);
-            Event::MovedOut(f, *client, outcome)
+            Event::MovedOut(f, caller.client, outcome)
         } else {
             Event::File(f)
         };
@@ -232,19 +236,22 @@ struct Name<'a> {
 
 type Handle<'a> = (FsId, &'a [u8]);
 
-// Each variable-sized info record has a 4-byte header. A DFID_NAME
-// contains fsid, a struct file_handle and the NUL-terminated basename. The
-// FID of the moved file is the same without a name.
-fn names(mut info: &[u8]) -> Option<(Name<'_>, Name<'_>, Option<Handle<'_>>)> {
-    let (mut old, mut new, mut file) = (None, None, None);
-    while !info.is_empty() {
-        let kind = info[0];
+/// Each variable-sized info record has a 4-byte header: its kind, and its
+/// length with the header. Ends early at one that does not fit.
+pub(super) fn info_records(mut info: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    std::iter::from_fn(move || {
         let size = u16::from_ne_bytes(info.get(2..4)?.try_into().ok()?) as usize;
-        if size < 4 {
-            return None;
-        }
-        let rec = info.get(..size)?;
+        let rec = info.get(..size).filter(|r| r.len() >= 4)?;
         info = &info[size..];
+        Some((rec[0], rec))
+    })
+}
+
+// A DFID_NAME contains fsid, a struct file_handle and the NUL-terminated
+// basename. The FID of the moved file is the same without a name.
+fn names(info: &[u8]) -> Option<(Name<'_>, Name<'_>, Option<Handle<'_>>)> {
+    let (mut old, mut new, mut file) = (None, None, None);
+    for (kind, rec) in info_records(info) {
         let slot = match kind {
             libc::FAN_EVENT_INFO_TYPE_OLD_DFID_NAME => &mut old,
             libc::FAN_EVENT_INFO_TYPE_NEW_DFID_NAME => &mut new,
@@ -273,7 +280,7 @@ fn names(mut info: &[u8]) -> Option<(Name<'_>, Name<'_>, Option<Handle<'_>>)> {
     Some((old?, new?, file))
 }
 
-fn open_handle(mounts: &Mounts, fsid: FsId, bytes: &[u8], flags: i32) -> Result<File> {
+pub(super) fn open_handle(mounts: &Mounts, fsid: FsId, bytes: &[u8], flags: i32) -> Result<File> {
     // Do not hold a mount open between notifications (removable devices).
     let (mount, id) = mount_fd(mounts.get(&fsid).context("unknown fsid")?)?;
     ensure!(id == fsid, "mount changed");

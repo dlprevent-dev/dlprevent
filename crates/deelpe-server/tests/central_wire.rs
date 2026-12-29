@@ -311,7 +311,11 @@ fn config_wire_format() {
     let mut newer = wire.clone();
     newer["linux_guard_exceptions"][0]["protocol"] = "smb".into();
     let newer: Rule = serde_json::from_value(newer).unwrap();
-    assert!(!newer.linux_guard_exceptions[0].covers_sftp(Some("10.0.5.7".parse().unwrap())));
+    let client = deelpe_core::config::SshClient {
+        ip: "10.0.5.7".parse().unwrap(),
+        sftp: true,
+    };
+    assert!(!newer.linux_guard_exceptions[0].covers(Some(client)));
     #[derive(serde::Deserialize)]
     struct OldRule {
         path: String,

@@ -344,6 +344,10 @@ mod tests {
         ] {
             assert!(with(sftp, &[from]).validate().is_err(), "{from:?}");
         }
+        assert!(with(GuardProtocol::Ssh, &["10.0.5.7"]).validate().is_ok());
+        assert!(with(GuardProtocol::Ssh, &["backup.example.com"])
+            .validate()
+            .is_err());
         assert!(with(sftp, &[]).validate().is_err());
         assert!(with(GuardProtocol::Unknown, &["10.0.5.7"])
             .validate()

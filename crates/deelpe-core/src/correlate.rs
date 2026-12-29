@@ -17,7 +17,7 @@
 //!   history, caches), otherwise before long every process inherits a
 //!   touch.
 
-use crate::config::Config;
+use crate::config::{Config, SshClient};
 use crate::event::{AgentEvent, Event, FileAction, FileEvent, GuardEvent, NetEvent, ProcessRef};
 use crate::identity::ProcessIdentity;
 use crate::learn::Verdict;
@@ -1802,7 +1802,7 @@ impl Correlator {
     fn on_blocked(
         &mut self,
         f: &FileEvent,
-        client: Option<IpAddr>,
+        client: Option<SshClient>,
         moved_out: Option<&str>,
     ) -> Option<Outcome> {
         self.remember_process(f);
@@ -1848,6 +1848,9 @@ impl Correlator {
             (Some(outcome), Some(target)) => {
                 format!("moved to {}, {outcome}", target.display())
             }
+            (None, Some(link)) => {
+                format!("open refused through the hard link {}", link.display())
+            }
             _ => "open refused".into(),
         };
         let alert = Alert {
@@ -1866,9 +1869,7 @@ impl Correlator {
             reason: Some(format!(
                 "{what}: {} is guarded{}",
                 folder.display(),
-                client
-                    .map(|ip| format!(", SFTP from {ip}"))
-                    .unwrap_or_default()
+                client.map(|c| format!(", {c}")).unwrap_or_default()
             )),
             volume: None,
             copy_to: None,
@@ -4905,6 +4906,21 @@ mod tests {
             "{:?}",
             o2.via
         );
+        // Through another name of the file the finding says which.
+        let Event::Blocked(mut f, _) = blocked(
+            proc_named(33, Some(13), "/bin/cat", "cat"),
+            "/root/.ssh/id_ed25519",
+            now,
+        ) else {
+            unreachable!()
+        };
+        f.target = Some("/tmp/x".into());
+        let linked = c.ingest(&Event::Blocked(f, None)).unwrap();
+        assert_eq!(
+            linked.reason.as_deref(),
+            Some("open refused through the hard link /tmp/x: /root/.ssh is guarded")
+        );
+        assert_eq!(linked.target(), Target::Unknown);
         // A move out of the folder says where to and what became of it.
         let Event::Blocked(mut f, _) = blocked(
             proc_named(32, Some(12), "/bin/mv", "mv"),
@@ -4933,7 +4949,13 @@ mod tests {
             unreachable!()
         };
         let o3 = c
-            .ingest(&Event::Blocked(f, Some("192.168.1.9".parse().unwrap())))
+            .ingest(&Event::Blocked(
+                f,
+                Some(SshClient {
+                    ip: "192.168.1.9".parse().unwrap(),
+                    sftp: true,
+                }),
+            ))
             .unwrap();
         assert_eq!(
             o3.reason.as_deref(),

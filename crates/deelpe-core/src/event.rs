@@ -1,3 +1,4 @@
+use crate::config::SshClient;
 use crate::identity::ProcessIdentity;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -126,12 +127,12 @@ pub enum Event {
     Exit(ExitEvent),
     /// An open the permission listener refused before the first byte
     /// (`FAN_OPEN_PERM` on Linux). `action` is `Open`. With the client's
-    /// address if it came over SFTP.
-    Blocked(FileEvent, Option<IpAddr>),
+    /// address if it came out of an SSH session.
+    Blocked(FileEvent, Option<SshClient>),
     /// A file moved out of a guarded folder on Linux, by somebody who may not
     /// open it there: outside, nothing refuses the open any more. With the
     /// client as above and what became of the file.
-    MovedOut(FileEvent, Option<IpAddr>, String),
+    MovedOut(FileEvent, Option<SshClient>, String),
     /// What an AI agent (Hermes) asked a tool to do.
     Agent(AgentEvent),
     /// A verdict of the LLM guard (dlprevent-guard) on what went between an

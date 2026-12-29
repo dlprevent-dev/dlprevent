@@ -8,9 +8,8 @@
 //! happens. Before, all of this sat in `windows::etw`, a module `cargo
 //! check` on a dev machine does not even read.
 
-use deelpe_core::config::Guard;
+use deelpe_core::config::{Guard, SshClient};
 use std::collections::HashMap;
-use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, RwLock};
 use std::time::{Duration, Instant};
@@ -158,14 +157,14 @@ pub fn guarded() -> Vec<Guard> {
 /// Refuse this open? `chain` yields the command lines of the process and
 /// its ancestors; it is only asked for a path under a guard that names
 /// programs, because every call costs reads in `/proc`. `client` yields the
-/// address of the SFTP client, `None` in any doubt; it is only asked when a
+/// client of the SSH session, `None` in any doubt; it is only asked when a
 /// guard with an exception is about to refuse.
 ///
 /// Fails open: a poisoned lock refuses nothing.
 pub fn refuses(
     path: &str,
     chain: impl FnOnce() -> Vec<String>,
-    client: impl FnOnce() -> Option<IpAddr>,
+    client: impl FnOnce() -> Option<SshClient>,
 ) -> bool {
     let Ok(g) = GUARDED.read() else { return false };
     refuse(&g, path, chain, client)
@@ -196,7 +195,7 @@ fn refuse(
     list: &[(String, Guard)],
     path: &str,
     chain: impl FnOnce() -> Vec<String>,
-    client: impl FnOnce() -> Option<IpAddr>,
+    client: impl FnOnce() -> Option<SshClient>,
 ) -> bool {
     let path = deelpe_core::path::norm(path);
     let commands = std::cell::LazyCell::new(chain);
@@ -210,7 +209,7 @@ fn refuse(
                         .iter()
                         .any(|w| !w.is_empty() && cmd.contains(w.as_str()))
                 }))
-            && !g.exceptions.iter().any(|e| e.covers_sftp(*client))
+            && !g.exceptions.iter().any(|e| e.covers(*client))
     })
 }
 
@@ -324,7 +323,7 @@ mod tests {
     }
 
     /// A guard without an exception never asks who the client is.
-    fn nobody() -> Option<IpAddr> {
+    fn nobody() -> Option<SshClient> {
         panic!("no exception, no client")
     }
 
@@ -412,7 +411,13 @@ mod tests {
 
     #[test]
     fn an_exception_lets_its_clients_through_its_own_guard_only() {
-        let from = |ip: &str| Some(ip.parse().unwrap());
+        let over = |ip: &str, sftp| {
+            Some(SshClient {
+                ip: ip.parse().unwrap(),
+                sftp,
+            })
+        };
+        let from = |ip| over(ip, true);
         let mut g = guards();
         g[1].1.exceptions = vec![GuardException {
             protocol: GuardProtocol::Sftp,
@@ -424,6 +429,14 @@ mod tests {
         }
         for ip in ["10.0.6.7", "2001:db9::7"] {
             assert!(refuse(&g, file, Vec::new, || from(ip)), "{ip}");
+        }
+        assert!(refuse(&g, file, Vec::new, || None), "client unknown");
+        // `cat` in a session of the same client: only if it says so.
+        assert!(refuse(&g, file, Vec::new, || over("10.0.5.7", false)));
+        g[1].1.exceptions[0].protocol = GuardProtocol::Ssh;
+        for sftp in [false, true] {
+            assert!(!refuse(&g, file, Vec::new, || over("10.0.5.7", sftp)));
+            assert!(refuse(&g, file, Vec::new, || over("10.0.6.7", sftp)));
         }
         assert!(refuse(&g, file, Vec::new, || None), "client unknown");
         // A second guard over the same folder knows no exception.
