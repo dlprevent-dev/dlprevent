@@ -298,6 +298,7 @@ unsafe extern "system" fn on_event(rec: *mut EVENT_RECORD) {
         let path = p.path.clone();
         let intro = Event::File(FileEvent {
             closed_file: None,
+            moved: None,
             at: Utc::now(),
             process: p,
             path,
@@ -438,6 +439,7 @@ fn file_event(ctx: &mut Ctx, rec: *mut EVENT_RECORD, id: u16) -> Option<Event> {
                 FileAction::Write
             };
             Some(Event::File(FileEvent {
+                moved: None,
                 closed_file: if id == EV_FILE_WRITE {
                     pin_write(&path, pid)
                 } else {

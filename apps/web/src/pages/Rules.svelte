@@ -327,7 +327,7 @@
                 <option value="delete">Delete permanently</option>
               </select>
               {#if editing.linux_copy.action !== 'report'}
-                <div class="hint">Only eligible copies can be removed. Backup tools can trigger this action too.</div>
+                <div class="hint">Only eligible copies can be removed. Backup tools can trigger this action too. A file moved out of the folder is moved back, or quarantined if it went to another disk. Needs an updated agent.</div>
                 <label class="check"><input type="checkbox" bind:checked={editing.linux_copy.user_dirs} />
                   <span class="t"><b>Include home directories</b><span>Otherwise only copies in administrator-controlled directories are removed. A copy is recognized by its file name, so prefer Quarantine here: a user's own file of the same name can be affected. Needs an updated agent.</span></span></label>
                 <label for="backup-exempt">Exempt executables from Linux copy removal</label>

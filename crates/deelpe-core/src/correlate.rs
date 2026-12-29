@@ -731,7 +731,11 @@ impl Correlator {
         // as "exfiltration out of the strict folder".
         let own = std::process::id();
         match ev {
-            Event::File(f) | Event::Blocked(f, _) if f.process.pid == own => return None,
+            Event::File(f) | Event::Blocked(f, _) | Event::MovedOut(f, ..)
+                if f.process.pid == own =>
+            {
+                return None
+            }
             Event::Net(n) | Event::Refused(n) if n.pid == own => return None,
             _ => {}
         }
@@ -740,7 +744,8 @@ impl Correlator {
                 self.agent_file(f);
                 self.on_file(f)
             }
-            Event::Blocked(f, client) => self.on_blocked(f, *client),
+            Event::Blocked(f, client) => self.on_blocked(f, *client, None),
+            Event::MovedOut(f, client, outcome) => self.on_blocked(f, *client, Some(outcome)),
             Event::Guard(g) => self.on_guard(g),
             Event::Agent(a) => {
                 self.agent_call(a);
@@ -1792,8 +1797,14 @@ impl Correlator {
     /// The permission listener refused an open. Nothing was read and
     /// nothing left, so there is no touch and no target — but the attempt
     /// is the finding. One alert per process and guarded folder while the
-    /// touch deadline runs; further refusals count up.
-    fn on_blocked(&mut self, f: &FileEvent, client: Option<IpAddr>) -> Option<Outcome> {
+    /// touch deadline runs; further refusals count up. `moved_out`: it was a
+    /// move and no open, and this is what became of the file.
+    fn on_blocked(
+        &mut self,
+        f: &FileEvent,
+        client: Option<IpAddr>,
+        moved_out: Option<&str>,
+    ) -> Option<Outcome> {
         self.remember_process(f);
         let folder = self
             .cfg
@@ -1823,12 +1834,22 @@ impl Correlator {
                 (true, id, f.at, 1)
             }
         };
+        let plural = if count == 1 { "" } else { "s" };
+        let what = match moved_out {
+            Some(_) => format!("{count} file{plural} moved out of"),
+            None => format!("{count} open{plural} refused in"),
+        };
         let via = format!(
-            "{count} open{} refused in the guarded folder {}, last {}",
-            if count == 1 { "" } else { "s" },
+            "{what} the guarded folder {}, last {}",
             folder.display(),
             f.path.display()
         );
+        let what = match (moved_out, &f.target) {
+            (Some(outcome), Some(target)) => {
+                format!("moved to {}, {outcome}", target.display())
+            }
+            _ => "open refused".into(),
+        };
         let alert = Alert {
             id,
             at,
@@ -1843,7 +1864,7 @@ impl Correlator {
             verdict: Verdict::Denied,
             // Not in `remote`: that is a destination, and nothing went there.
             reason: Some(format!(
-                "open refused: {} is guarded{}",
+                "{what}: {} is guarded{}",
                 folder.display(),
                 client
                     .map(|ip| format!(", SFTP from {ip}"))
@@ -1945,6 +1966,7 @@ mod tests {
     fn open(p: ProcessRef, path: &str, at: DateTime<Utc>) -> Event {
         Event::File(FileEvent {
             closed_file: None,
+            moved: None,
             at,
             process: p,
             path: path.into(),
@@ -1965,6 +1987,7 @@ mod tests {
     ) -> Event {
         Event::File(FileEvent {
             closed_file: None,
+            moved: None,
             at,
             process: p,
             path: path.into(),
@@ -2015,6 +2038,7 @@ mod tests {
     ) -> Event {
         Event::File(FileEvent {
             closed_file: None,
+            moved: None,
             at,
             process: p,
             path: path.into(),
@@ -2042,6 +2066,7 @@ mod tests {
         let now = Utc::now();
         let ln = Event::File(FileEvent {
             closed_file: None,
+            moved: None,
             at: now,
             process: proc_named(5, Some(1), "/bin/ln", "com.apple.ln"),
             path: "/Users/me/Steuern/a.pdf".into(),
@@ -2124,6 +2149,7 @@ mod tests {
         let cp = |i: u64, dir: &str, at| {
             Event::File(FileEvent {
                 closed_file: None,
+                moved: None,
                 at,
                 process: proc_named(5, Some(1), "/bin/cp", "com.apple.cp"),
                 path: format!("/Users/me/Steuern/{i}.pdf").into(),
@@ -2159,6 +2185,7 @@ mod tests {
         // Inside the folder, and a copy of a copy: silent.
         let inside = Event::File(FileEvent {
             closed_file: None,
+            moved: None,
             at: now,
             process: proc_named(5, Some(1), "/bin/cp", "com.apple.cp"),
             path: "/Users/me/Steuern/1.pdf".into(),
@@ -2171,6 +2198,7 @@ mod tests {
         assert!(c.ingest(&inside).is_none());
         let second_hop = Event::File(FileEvent {
             closed_file: None,
+            moved: None,
             at: now,
             process: proc_named(5, Some(1), "/bin/cp", "com.apple.cp"),
             path: "/Users/me/Desktop/1.pdf".into(),
@@ -2187,6 +2215,7 @@ mod tests {
         // A rename out counts as well.
         let mv = Event::File(FileEvent {
             closed_file: None,
+            moved: None,
             at: now,
             process: proc_named(7, Some(1), "/bin/mv", "com.apple.mv"),
             path: "/Users/me/Steuern/3.pdf".into(),
@@ -2207,6 +2236,7 @@ mod tests {
         ] {
             let trash = Event::File(FileEvent {
                 closed_file: None,
+                moved: None,
                 at: now,
                 process: proc_named(
                     8,
@@ -2757,6 +2787,7 @@ mod tests {
         let cp = |i: u64, at| {
             Event::File(FileEvent {
                 closed_file: None,
+                moved: None,
                 at,
                 process: proc_named(5, Some(1), "/bin/cp", "com.apple.cp"),
                 path: format!("/Users/me/Steuern/{i}.pdf").into(),
@@ -2791,6 +2822,7 @@ mod tests {
         // A different volume: its own alert. Snapshots are not a target.
         let other = Event::File(FileEvent {
             closed_file: None,
+            moved: None,
             at: now,
             process: proc_named(5, Some(1), "/bin/cp", "com.apple.cp"),
             path: "/Users/me/Steuern/1.pdf".into(),
@@ -4469,6 +4501,7 @@ mod tests {
     fn exec(p: ProcessRef, bin: &str, argv: &str, at: DateTime<Utc>) -> Event {
         Event::File(FileEvent {
             closed_file: None,
+            moved: None,
             at,
             process: p,
             path: bin.into(),
@@ -4821,6 +4854,7 @@ mod tests {
     fn blocked(p: ProcessRef, path: &str, at: DateTime<Utc>) -> Event {
         let file = FileEvent {
             closed_file: None,
+            moved: None,
             at,
             process: p,
             path: path.into(),
@@ -4871,6 +4905,25 @@ mod tests {
             "{:?}",
             o2.via
         );
+        // A move out of the folder says where to and what became of it.
+        let Event::Blocked(mut f, _) = blocked(
+            proc_named(32, Some(12), "/bin/mv", "mv"),
+            "/root/.ssh/id_ed25519",
+            now,
+        ) else {
+            unreachable!()
+        };
+        f.action = FileAction::Rename;
+        f.target = Some("/home/ann/key".into());
+        let moved = c
+            .ingest(&Event::MovedOut(f, None, "moved back".into()))
+            .unwrap();
+        assert_eq!(moved.verdict, Verdict::Denied);
+        assert_eq!(
+            moved.reason.as_deref(),
+            Some("moved to /home/ann/key, moved back: /root/.ssh is guarded")
+        );
+        assert!(moved.via.as_deref().unwrap().starts_with("1 file moved"));
         // Over SFTP the finding names the client, and not as a destination.
         let Event::Blocked(f, _) = blocked(
             proc_named(31, Some(11), "/usr/lib/openssh/sftp-server", "sftp-server"),

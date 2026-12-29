@@ -119,6 +119,7 @@ pub fn parse_line(line: &str) -> Option<Event> {
         let path = target.path.clone();
         return Some(Event::File(FileEvent {
             closed_file: None,
+            moved: None,
             at,
             process: target,
             path,
@@ -186,6 +187,7 @@ pub fn parse_line(line: &str) -> Option<Event> {
     let (inode, nlink) = file.map(stat_of).unwrap_or((None, None));
     Some(Event::File(FileEvent {
         closed_file: None,
+        moved: None,
         at,
         process,
         path: PathBuf::from(path),
