@@ -44,6 +44,7 @@ const KERNEL_NETWORK: GUID = GUID::from_u128(0x7dd42a49_5329_4832_8dfd_43d979153
 const FILE_KW_CREATE: u64 = 0x80;
 const FILE_KW_READ: u64 = 0x100;
 const FILE_KW_WRITE: u64 = 0x200;
+const FILE_KW_RENAME: u64 = 0x800;
 /// IPv4 and IPv6 from Kernel-Network.
 const NET_KW_IPV4: u64 = 0x10;
 const NET_KW_IPV6: u64 = 0x20;
@@ -52,6 +53,7 @@ const NET_KW_IPV6: u64 = 0x20;
 const EV_FILE_CREATE: u16 = 12;
 const EV_FILE_READ: u16 = 15;
 const EV_FILE_WRITE: u16 = 16;
+const EV_FILE_RENAME: u16 = 27;
 const EV_NET_SEND_V4: u16 = 10;
 const EV_NET_SEND_V6: u16 = 26;
 
@@ -62,7 +64,6 @@ const MAX_OPEN_FILES: usize = 50_000;
 /// How old the map from volumes to drive letters may get.
 const VOLUMES_REREAD: Duration = Duration::from_secs(1);
 
-use crate::filter::TaintTable;
 /// Paths for which file events get passed on at all.
 ///
 /// `None` means "everything" and is meant only for `trace`. In production
@@ -81,6 +82,7 @@ use crate::filter::TaintTable;
 // bookkeeping, which gets tested on every platform. What stays here is only
 // what ETW itself needs.
 pub use crate::filter::{dropped, set_file_filter, wanted, DEFAULT_TAINT_TTL};
+use crate::filter::{Moves, TaintTable};
 
 /// Stops the running session. `ProcessTrace` returns as a result — without
 /// it the sensor keeps running even though nobody is listening any more,
@@ -133,6 +135,7 @@ struct Ctx {
     open: HashMap<u64, (String, u32)>,
     /// Process → when it last read from a protected folder.
     tainted: TaintTable,
+    moves: Moves,
     /// End the session as soon as nobody is listening any more.
     stop: bool,
 }
@@ -207,7 +210,10 @@ fn pump(tx: mpsc::Sender<Event>) -> Result<()> {
         Ok(())
     };
     let armed = (|| -> Result<()> {
-        enable(KERNEL_FILE, FILE_KW_CREATE | FILE_KW_READ | FILE_KW_WRITE)?;
+        enable(
+            KERNEL_FILE,
+            FILE_KW_CREATE | FILE_KW_READ | FILE_KW_WRITE | FILE_KW_RENAME,
+        )?;
         enable(KERNEL_NETWORK, NET_KW_IPV4 | NET_KW_IPV6)?;
         Ok(())
     })();
@@ -223,6 +229,7 @@ fn pump(tx: mpsc::Sender<Event>) -> Result<()> {
         volumes_read: Instant::now(),
         open: HashMap::new(),
         tainted: TaintTable::new(),
+        moves: Moves::default(),
         stop: false,
     });
 
@@ -418,7 +425,7 @@ fn file_event(ctx: &mut Ctx, rec: *mut EVENT_RECORD, id: u16) -> Option<Event> {
                 // only at read time and the target has already been thrown
                 // away by then, so the copy is never seen.
                 ctx.tainted.taint(pid);
-            } else if !ctx.tainted.is_tainted(pid) {
+            } else if !ctx.tainted.is_tainted(pid) && !ctx.moves.knows(&path) {
                 return None;
             }
             if ctx.open.len() > MAX_OPEN_FILES {
@@ -450,6 +457,28 @@ fn file_event(ctx: &mut Ctx, rec: *mut EVENT_RECORD, id: u16) -> Option<Event> {
                 path: path.into(),
                 action,
                 target: None,
+                inode: None,
+                nlink: None,
+                argv: None,
+            }))
+        }
+        // Seen in the lab on 2026-12-29 for `move`, `Move-Item` and Explorer's
+        // own move: the name is the real one, also if the caller went through
+        // a junction. It comes whether or not the move then succeeds.
+        EV_FILE_RENAME => {
+            let (path, pid) = ctx.open.get(&obj)?.clone();
+            let name = super::tdh::prop_string(rec, "FilePath")?;
+            let target = winpath::to_user_path(&name, &ctx.volumes);
+            ctx.open.insert(obj, (target.clone(), pid));
+            let path = ctx.moves.follow(path, &target, wanted);
+            Some(Event::File(FileEvent {
+                moved: None,
+                closed_file: None,
+                at: Utc::now(),
+                process: ctx.procs.get(pid),
+                path: path.into(),
+                action: FileAction::Rename,
+                target: Some(target.into()),
                 inode: None,
                 nlink: None,
                 argv: None,

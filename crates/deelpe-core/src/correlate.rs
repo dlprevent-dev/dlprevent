@@ -502,6 +502,15 @@ fn write_target_counts(path: &Path) -> bool {
         .any(|c| c.as_os_str().to_string_lossy().starts_with('.'))
 }
 
+/// Deleting in Explorer is a move into here. It stays a copy of the folder
+/// (derived), so an upload out of the bin is found; but undoing the move would
+/// mean that nobody can delete anything.
+fn in_recycle_bin(path: &Path) -> bool {
+    let norm = crate::path::norm(&path.to_string_lossy());
+    norm.get(1..)
+        .is_some_and(|rest| rest.starts_with(":/$recycle.bin/s-1-"))
+}
+
 /// Stores that Windows and the programs keep **for themselves**. The
 /// counterpart to [`NEVER_DERIVED_PREFIXES`] and [`NEVER_DERIVED_INFIX`] on
 /// the Mac: there the infix `/Library/` covers both the system folders and
@@ -817,6 +826,7 @@ impl Correlator {
                         if self.cfg.is_watched(&f.path)
                             && !self.cfg.is_watched(target)
                             && write_target_counts(target)
+                            && !(f.action == FileAction::Rename && in_recycle_bin(target))
                         {
                             copy_hit = target.parent().map(Path::to_path_buf);
                         }
@@ -4866,6 +4876,15 @@ mod tests {
             argv: None,
         };
         Event::Blocked(file, None)
+    }
+
+    #[test]
+    fn deleting_in_explorer_is_not_a_move_out() {
+        let bin = |p: &str| in_recycle_bin(Path::new(p));
+        assert!(bin(r"C:\$Recycle.Bin\S-1-5-21-1-2-3-1001\$RAB12CD.docx"));
+        assert!(!bin(r"C:\$Recycle.Bin\x.docx"));
+        assert!(!bin(r"C:\Users\ann\$Recycle.Bin\S-1-5-21\x.docx"));
+        assert!(!bin("/srv/x"));
     }
 
     #[test]

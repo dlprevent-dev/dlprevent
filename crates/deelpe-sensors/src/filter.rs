@@ -213,6 +213,39 @@ fn refuse(
     })
 }
 
+/// So long a file that was moved out of a protected folder is followed.
+const FOLLOW: Duration = Duration::from_secs(60);
+
+/// Files that left a protected folder, by the name they have now.
+///
+/// ETW tells of a move up to a second late. By then `move a b & move b c` is
+/// through, and the second one, from outside to outside, would say nothing
+/// about where the file comes from.
+#[derive(Default)]
+pub struct Moves(HashMap<String, (String, Instant)>);
+
+impl Moves {
+    /// Is this the name of such a file?
+    pub fn knows(&self, path: &str) -> bool {
+        !self.0.is_empty() && self.0.contains_key(&deelpe_core::path::norm(path))
+    }
+
+    /// A file was moved: the name it had in the protected folder, or the one
+    /// it just had if it never was in one.
+    pub fn follow(&mut self, from: String, to: &str, wanted: impl Fn(&str) -> bool) -> String {
+        self.0.retain(|_, (_, at)| at.elapsed() < FOLLOW);
+        let origin = match self.0.remove(&deelpe_core::path::norm(&from)) {
+            Some((origin, _)) => origin,
+            None => from,
+        };
+        if wanted(&origin) && !wanted(to) {
+            let entry = (origin.clone(), Instant::now());
+            self.0.insert(deelpe_core::path::norm(to), entry);
+        }
+        origin
+    }
+}
+
 /// Who recently read from a protected folder.
 ///
 /// The table has an upper bound: flooding it with short-lived processes
@@ -452,6 +485,20 @@ mod tests {
         g.pop();
         g[1].1.exceptions[0].protocol = GuardProtocol::Unknown;
         assert!(refuse(&g, file, Vec::new, || from("10.0.5.7")));
+    }
+
+    #[test]
+    fn a_file_moved_twice_still_comes_from_the_protected_folder() {
+        let wanted = |p: &str| p.starts_with(r"C:\GL\");
+        let mut m = Moves::default();
+        let mut step = |from: &str, to: &str| m.follow(from.into(), to, wanted);
+        assert_eq!(step(r"C:\GL\a", r"C:\x\a"), r"C:\GL\a");
+        assert_eq!(step(r"C:\X\A", r"C:\y\b"), r"C:\GL\a");
+        // Put back: nothing to follow any more.
+        assert_eq!(step(r"C:\y\b", r"C:\GL\a"), r"C:\GL\a");
+        assert_eq!(step(r"C:\y\b", r"C:\z\b"), r"C:\y\b");
+        assert_eq!(step(r"C:\other", r"C:\z\c"), r"C:\other");
+        assert!(!m.knows(r"C:\z\c") && !m.knows(r"C:\x\a"));
     }
 
     /// Flooding the table must not make the service grow.
