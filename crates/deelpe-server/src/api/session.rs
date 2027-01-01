@@ -193,7 +193,8 @@ pub(super) async fn login(
         Some(r) if !r.directory => auth::verify_password(&b.password, &r.pw_hash).then_some(r),
         Some(_) => directory_row(&st, typed, &b.password).await?,
         None => {
-            // Same running time whether the name exists or not.
+            // Same running time whether the name exists or not. With a directory
+            // it is not: a local account's password is never sent there.
             let _ = auth::verify_password(&b.password, "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
             directory_row(&st, typed, &b.password).await?
         }
