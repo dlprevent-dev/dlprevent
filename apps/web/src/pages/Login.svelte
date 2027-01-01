@@ -24,10 +24,10 @@
     e.preventDefault();
     busy = true; error = '';
     try {
-      const r = await api<User | { totp: string } | { passkey: true }>('/api/login', { method: 'POST', body: { name, password } });
+      const r = await api<User | { totp: string } | { passkey: true; name: string }>('/api/login', { method: 'POST', body: { name, password } });
       if ('totp' in r) { totpToken = r.totp; code = ''; return; }
       // Second factor required, but passkeys only: the password alone is not enough.
-      if ('passkey' in r) { await withPasskey(); return; }
+      if ('passkey' in r) { name = r.name; await withPasskey(); return; }
       session.user = r;
       onlogin();
     } catch (err) {

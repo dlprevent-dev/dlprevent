@@ -12,6 +12,8 @@ pub(super) struct UserRow {
     disabled: bool,
     /// Signs in through an identity provider (single sign-on), not locally.
     external: bool,
+    /// A directory checks the password, not this server.
+    directory: bool,
     created_at: DateTime<Utc>,
     last_login: Option<DateTime<Utc>>,
     /// Second factor, only whether and how many — never the secret.
@@ -19,7 +21,7 @@ pub(super) struct UserRow {
     passkeys: i64,
 }
 
-pub(super) const USER_COLS: &str = "id, name, role, disabled, external, created_at, last_login, totp_secret IS NOT NULL AS totp_enabled, (SELECT count(*) FROM passkeys p WHERE p.user_id = users.id) AS passkeys";
+pub(super) const USER_COLS: &str = "id, name, role, disabled, external, directory, created_at, last_login, totp_secret IS NOT NULL AS totp_enabled, (SELECT count(*) FROM passkeys p WHERE p.user_id = users.id) AS passkeys";
 
 pub(super) async fn users(State(st): State<Shared>, _u: Admin) -> R<Vec<UserRow>> {
     let sql = format!("SELECT {USER_COLS} FROM users ORDER BY name");
@@ -129,20 +131,26 @@ pub(super) async fn set_password(
             "only your own password".into(),
         ));
     }
-    // It signs in at the identity provider only (`session::open_session`):
-    // a password here could never be used.
-    let external: Option<bool> = sqlx::query_scalar("SELECT external FROM users WHERE id = $1")
-        .bind(id)
-        .fetch_optional(&st.pool)
-        .await?;
-    if external.ok_or_else(not_found)? {
+    // It signs in at the identity provider only (`session::open_session`), or
+    // the directory checks it: a password here could never be used.
+    let row: Option<(bool, bool)> =
+        sqlx::query_as("SELECT external, directory FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&st.pool)
+            .await?;
+    let (external, directory) = row.ok_or_else(not_found)?;
+    if directory {
+        return Err(bad(
+            "the directory checks this account's password, change it there",
+        ));
+    }
+    if external {
         return Err(bad(
             "this account signs in through single sign-on and has no password here",
         ));
     }
     if id == user.id {
-        auth::verify_current_password(&st.pool, id, b.old_password.as_deref().unwrap_or(""))
-            .await?;
+        auth::verify_current_password(&st, id, b.old_password.as_deref().unwrap_or("")).await?;
     }
     check_password(&b.password)?;
     let n = sqlx::query("UPDATE users SET pw_hash = $2 WHERE id = $1")

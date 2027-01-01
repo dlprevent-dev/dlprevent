@@ -22,7 +22,7 @@
   let error = $state('');
   const sort = createSort('name');
   const roleLabel = (r: string) => (r === 'admin' ? 'Administrator' : 'Read only');
-  const originLabel = (u: UserRow) => (u.external ? 'Single sign-on' : 'Local');
+  const originLabel = (u: UserRow) => (u.external ? 'Single sign-on' : u.directory ? 'Directory' : 'Local');
 
   const res = resource(() => api<UserRow[]>('/api/users'));
   const load = res.reload;
@@ -96,7 +96,7 @@
           <tr>
             <td><strong>{u.name}</strong>{#if u.id === session.user?.id}<span class="muted">&nbsp;(you)</span>{/if}{#if u.disabled}<div class="cell-2">disabled</div>{/if}</td>
             <td><span class="badge {u.role === 'admin' ? 'accent' : ''}">{roleLabel(u.role)}</span></td>
-            <td class="nowrap"><span class={u.external ? 'badge' : 'muted'} title={u.external ? 'Signs in through the identity provider only' : undefined}>{originLabel(u)}</span></td>
+            <td class="nowrap"><span class={u.external || u.directory ? 'badge' : 'muted'} title={u.external ? 'Signs in through the identity provider only' : u.directory ? 'The directory checks the password' : undefined}>{originLabel(u)}</span></td>
             <td class="nowrap muted">{fmtTime(u.created_at)}</td>
             <td class="nowrap">{fmtTime(u.last_login)}</td>
             <td class="nowrap">
@@ -105,7 +105,7 @@
               {#if !u.totp_enabled && u.passkeys === 0}<span class="muted">–</span>{/if}
             </td>
             <td class="nowrap">
-              {#if !u.external}<button class="btn sm ghost" onclick={() => openPw(u)}><Icon name="key" size={14} /> Password</button>{/if}
+              {#if !u.external && !u.directory}<button class="btn sm ghost" onclick={() => openPw(u)}><Icon name="key" size={14} /> Password</button>{/if}
               {#if u.totp_enabled || u.passkeys > 0}<button class="btn sm ghost" onclick={() => resetSecond(u)} title="Reset second factor"><Icon name="refresh" size={14} /> Reset 2FA</button>{/if}
               {#if u.id !== session.user?.id}<button class="btn sm ghost danger" onclick={() => remove(u)} title="Delete" aria-label="Delete"><Icon name="trash" size={14} /></button>{/if}
             </td>

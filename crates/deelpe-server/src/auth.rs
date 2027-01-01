@@ -13,6 +13,8 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::Serialize;
+use std::future::Future;
+use std::pin::Pin;
 use uuid::Uuid;
 use webauthn_rs::prelude::{Url, Webauthn, WebauthnBuilder};
 
@@ -228,19 +230,61 @@ pub async fn new_session(pool: &sqlx::PgPool, id: Uuid) -> sqlx::Result<String> 
     Ok(sid)
 }
 
+/// Who a directory is asked about.
+pub enum Claimant {
+    /// The name typed at sign-in.
+    Name(String),
+    /// A signed-in account that types its password once more.
+    Account(Uuid),
+}
+
+/// Checks a password against a directory (`Extension::password`): the account
+/// it belongs to, marked `directory`, or `None` for an unknown name, a wrong
+/// password and everyone who may not sign in. An error refuses, too.
+pub type PasswordCheck =
+    fn(Shared, Claimant, String) -> Pin<Box<dyn Future<Output = Result<Option<Uuid>>> + Send>>;
+
+/// How long a directory may take to answer.
+const DIRECTORY_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+
+/// Asks the directory. Why it refused stands in the log only: the answer to
+/// whoever signs in does not tell an unknown name from a wrong password.
+pub async fn ask_directory(st: &Shared, who: Claimant, password: &str) -> Option<Uuid> {
+    let check = st.password_check?;
+    let asked = check(st.clone(), who, password.to_string());
+    match tokio::time::timeout(DIRECTORY_TIMEOUT, asked).await {
+        Ok(Ok(account)) => account,
+        Ok(Err(e)) => {
+            tracing::warn!("directory sign-in: {e:#}");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("directory sign-in: no answer in time");
+            None
+        }
+    }
+}
+
 /// One's own password once more — above all for what would let a foreign
 /// session into the account for good (new password, new passkey).
 pub async fn verify_current_password(
-    pool: &sqlx::PgPool,
+    st: &Shared,
     id: Uuid,
     password: &str,
 ) -> Result<(), ApiError> {
-    let hash: Option<(String,)> = sqlx::query_as("SELECT pw_hash FROM users WHERE id = $1")
-        .bind(id)
-        .fetch_optional(pool)
-        .await?;
-    let (hash,) = hash.ok_or_else(not_found)?;
-    if !verify_password(password, &hash) {
+    let row: Option<(String, bool)> =
+        sqlx::query_as("SELECT pw_hash, directory FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&st.pool)
+            .await?;
+    let (hash, directory) = row.ok_or_else(not_found)?;
+    let ok = if directory {
+        ask_directory(st, Claimant::Account(id), password).await == Some(id)
+    } else {
+        verify_password(password, &hash)
+    };
+    if !ok {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "current password is wrong".into(),
@@ -401,10 +445,12 @@ impl FromRequestParts<Shared> for User {
         // over a session with it.
         let hashed = sha256_hex(&sid);
         let row: Option<(Uuid, String, String, bool, DateTime<Utc>, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT u.id, u.name, u.role, u.disabled, s.expires_at, {} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $1",
+            "SELECT u.id, u.name, u.role, u.disabled OR (u.directory AND NOT $2), s.expires_at, {} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $1",
             second_factor_missing_sql()
         )))
         .bind(&hashed)
+        // Nobody would notice any more that the directory dropped the account.
+        .bind(state.password_check.is_some())
         .fetch_optional(&state.pool)
         .await?;
         match row {

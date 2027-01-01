@@ -77,6 +77,8 @@ pub struct Extension {
     /// Which devices are under tamper protection, given the switch for all of
     /// them.
     pub protection_for: Option<protection::ProtectionFor>,
+    /// Checks the password of whoever has no local account: a directory.
+    pub password: Option<auth::PasswordCheck>,
 }
 
 #[derive(Parser, Debug)]
@@ -180,6 +182,7 @@ pub async fn run(ext: Extension) -> Result<()> {
     if let Some(protection_for) = ext.protection_for {
         state.protection_for = protection_for;
     }
+    state.password_check = ext.password;
     let state = Arc::new(state);
 
     let syslog = tokio::spawn(syslog::run(state.clone(), args.syslog_addr, stop.clone()));

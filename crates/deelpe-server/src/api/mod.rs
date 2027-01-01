@@ -3433,6 +3433,189 @@ mod tests {
         );
     }
 
+    /// A directory that knows one person, under two names. `down` fails,
+    /// `slow` never answers, and `local` vouches for an account that is not
+    /// the directory's.
+    fn fake_directory(
+        st: Shared,
+        who: auth::Claimant,
+        password: String,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<Option<Uuid>>> + Send>>
+    {
+        Box::pin(async move {
+            let account = match who {
+                auth::Claimant::Account(id) => {
+                    return Ok((password == "directory-password").then_some(id))
+                }
+                auth::Claimant::Name(n) if n == "down" => anyhow::bail!("unreachable"),
+                auth::Claimant::Name(n) if n == "slow" => std::future::pending().await,
+                auth::Claimant::Name(n) if n == "local" => "hans",
+                auth::Claimant::Name(n) if n == "anna" || n == "anna@example.ch" => "anna",
+                auth::Claimant::Name(_) => return Ok(None),
+            };
+            if password != "directory-password" {
+                return Ok(None);
+            }
+            let id = sqlx::query_scalar("SELECT id FROM users WHERE name = $1")
+                .bind(account)
+                .fetch_one(&st.pool)
+                .await?;
+            Ok(Some(id))
+        })
+    }
+
+    async fn directory_app(pool: &sqlx::PgPool) -> (Router, Uuid) {
+        let anna = sqlx::query_scalar("INSERT INTO users (name, pw_hash, role, directory) VALUES ('anna', $1, 'viewer', true) RETURNING id")
+            .bind(auth::hash_password("a-password-from-before").unwrap())
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO users (name, pw_hash, role) VALUES ('hans', $1, 'viewer')")
+            .bind(auth::hash_password("korrekt-und-lang-genug").unwrap())
+            .execute(pool)
+            .await
+            .unwrap();
+        let mut st = test_app(pool.clone());
+        std::sync::Arc::get_mut(&mut st).unwrap().password_check = Some(fake_directory);
+        (with_peer(router(st, Router::new())), anna)
+    }
+
+    async fn sign_in(app: &Router, name: &str, password: &str) -> Response {
+        send(
+            app,
+            "POST",
+            "/api/login",
+            ("x-test", "1"),
+            json!({ "name": name, "password": password }),
+        )
+        .await
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_directory_vouches_for_its_own_accounts_only(pool: sqlx::PgPool) {
+        let (app, _) = directory_app(&pool).await;
+        for name in ["anna", "anna@example.ch"] {
+            let r = sign_in(&app, name, "directory-password").await;
+            assert_eq!(r.status(), StatusCode::OK, "{name}");
+            assert_eq!(response_json(r).await["name"], "anna");
+        }
+        // A local account is the server's, whatever the directory says.
+        let r = sign_in(&app, "hans", "korrekt-und-lang-genug").await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let mut answers = Vec::new();
+        for (name, password) in [
+            ("anna", "wrong"),
+            ("anna", "a-password-from-before"),
+            ("nobody", "directory-password"),
+            ("hans", "directory-password"),
+            ("local", "directory-password"),
+            ("down", "directory-password"),
+            ("slow", "directory-password"),
+        ] {
+            let r = sign_in(&app, name, password).await;
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{name}");
+            answers.push(axum::body::to_bytes(r.into_body(), 1024).await.unwrap());
+        }
+        answers.dedup();
+        assert_eq!(
+            answers.len(),
+            1,
+            "every refusal reads the same: {answers:?}"
+        );
+        // They count towards the lockout like any other.
+        for _ in 0..crate::state::LOGIN_MAX_FAILS {
+            sign_in(&app, "anna", "wrong").await;
+        }
+        assert_eq!(
+            sign_in(&app, "anna", "directory-password").await.status(),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_directory_account_keeps_its_second_factor_and_has_no_password_here(
+        pool: sqlx::PgPool,
+    ) {
+        let (app, anna) = directory_app(&pool).await;
+        db::set_setting(&pool, "require_2fa_viewer", json!(true))
+            .await
+            .unwrap();
+        let r = sign_in(&app, "anna", "directory-password").await;
+        let cookie = cookie_of(&r);
+        assert_eq!(response_json(r).await["second_factor_required"], true);
+        assert_eq!(
+            get(&app, "/api/overview", &cookie).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        // Its own password once more: the directory's, not one from here.
+        for (password, status) in [
+            ("a-password-from-before", StatusCode::FORBIDDEN),
+            ("directory-password", StatusCode::OK),
+        ] {
+            let r = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri("/api/account/passkeys")
+                        .header(header::COOKIE, &cookie)
+                        .header(header::HOST, "localhost")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(axum::body::Body::from(
+                            json!({ "password": password }).to_string(),
+                        ))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r.status(), status, "{password}");
+        }
+        let admin = test_session(&pool, "admin").await;
+        let r = send(
+            &app,
+            "POST",
+            &format!("/api/users/{anna}/password"),
+            (header::COOKIE.as_str(), &admin),
+            json!({ "password": "a-password-set-here" }),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::BAD_REQUEST);
+
+        sqlx::query("UPDATE users SET totp_secret = 'x' WHERE id = $1")
+            .bind(anna)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let r = sign_in(&app, "anna", "directory-password").await;
+        assert!(r.headers().get(header::SET_COOKIE).is_none());
+        assert!(response_json(r).await["totp"].is_string());
+
+        sqlx::query("UPDATE users SET disabled = true WHERE id = $1")
+            .bind(anna)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let r = sign_in(&app, "anna", "directory-password").await;
+        assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// A build that cannot ask the directory would never learn that somebody
+    /// was dropped there.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn without_a_directory_check_its_accounts_stay_out(pool: sqlx::PgPool) {
+        let (app, _) = directory_app(&pool).await;
+        let cookie = cookie_of(&sign_in(&app, "anna", "directory-password").await);
+        let community = with_peer(router(test_app(pool.clone()), Router::new()));
+        assert_eq!(
+            get(&community, "/api/me", &cookie).await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        for password in ["directory-password", "a-password-from-before"] {
+            let r = sign_in(&community, "anna", password).await;
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
+
     /// Every writing route checks `Admin`. Reads the sources under
     /// `src/api` at run time: a new module is thereby checked along with the
     /// rest by itself, instead of being forgotten in an `include_str!` list.
