@@ -332,6 +332,34 @@ the endpoint has no outbound network access of its own (by design) and cannot
 resolve anything; on the network path, put the network behind a link into the
 list. An empty list means nothing may leave at all.
 
+### Temporary permissions
+
+Under **Rules → Temporary permissions**, an administrator lets **one device**
+send a file, a subfolder or the whole strict folder to destinations of its
+own, for 5 minutes to 7 days. A reason is required; giving and ending a
+permission are in the audit log. Destinations are written as in the rule, so
+host names count only at the browser connector.
+
+- It takes effect with the device's next report, normally within 30 seconds.
+  A program that is already caged gets it when it next reads the file.
+- **It ends by itself on the device**, offline too, by the device's clock.
+  A network cage set up before the end keeps the destination open until the
+  program reads from a protected folder again, or opens as usual 60 s after
+  the last read. Ending a permission early needs a report.
+- Per file it is exact in the browser (Windows, connector). On the network
+  path the agent sees a program, not the file it sends. The permission
+  counts there only while it covers **everything** the program has read from
+  strict folders in the last ten minutes. On Windows a cage holds every
+  instance of a program, so a second instance gets the destination as well;
+  what it sends from other protected files still raises an alert.
+- It opens destinations on the network, nothing else: copies to a USB stick,
+  a network drive or another folder are treated as before, and
+  [content rules](CONTENT.md) and the Linux open guard still apply.
+- Changing the folder of the rule suspends its permissions. Deleting the rule
+  deletes them.
+- Needs an agent newer than 0.5.2. An older one ignores the permission and
+  keeps blocking.
+
 **Enforce** enables the network cage (Windows workstations, Linux, and Macs
 with the network filter enabled in the app) and, on Windows, the browser
 connector. The copy setting independently selects Report, Quarantine or

@@ -1,5 +1,6 @@
 use crate::identity::ProcessIdentity;
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -208,6 +209,38 @@ pub struct Strict {
     /// Absent on older workstation configurations, which delete on Enforce.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows_copy: Option<CopyAction>,
+    /// Destinations open for a while, see [`Grant`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<Grant>,
+}
+
+/// A temporary permission: until `until`, what lies under `path` may also go
+/// to the destinations in `to`. Handed out by the central server with the
+/// rule. The device checks the end itself: it has to come on a machine that
+/// is offline, too.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grant {
+    /// File or subfolder, relative to the folder of the rule, so that it
+    /// holds under every name the folder is handed out with. Empty: all of it.
+    #[serde(default)]
+    pub path: String,
+    /// Like [`Strict::allow`].
+    pub to: Vec<String>,
+    pub until: DateTime<Utc>,
+}
+
+impl Strict {
+    /// Where this file, which lies in the folder, may go at `now`: the
+    /// rule's own list and that of every grant in force for the file.
+    pub fn allow_for(&self, file: &Path, now: DateTime<Utc>) -> Vec<String> {
+        let file = normalize(file);
+        let granted = self
+            .grants
+            .iter()
+            .filter(|g| now < g.until && under(&file, &self.path.join(&g.path)))
+            .flat_map(|g| &g.to);
+        self.allow.iter().chain(granted).cloned().collect()
+    }
 }
 
 /// Indexer, backup, cloud sync and virus scanner read everything and send
@@ -415,10 +448,36 @@ impl Config {
         if ip.is_some_and(|a| a.is_loopback()) {
             return None;
         }
+        let now = Utc::now();
         files
             .iter()
-            .filter_map(|f| self.strict_for(f))
-            .find(|s| !crate::allow::allows(&s.allow, ip, port))
+            .filter_map(|f| Some((f, self.strict_for(f)?)))
+            .find(|(f, s)| !crate::allow::allows(&s.allow_for(f, now), ip, port))
+            .map(|(_, s)| s)
+    }
+
+    /// The allow list for the network cage of a process that just read
+    /// `origin`; `None` if the folder does not enforce.
+    ///
+    /// The cage does not know which file a program sends. So a grant counts
+    /// only while it covers **everything** in `touched`: otherwise reading
+    /// the permitted file would open the way for the secret read before it.
+    pub fn cage_allow(
+        &self,
+        origin: &Path,
+        touched: &[PathBuf],
+        now: DateTime<Utc>,
+    ) -> Option<Vec<String>> {
+        let strict = self.strict_for(origin).filter(|s| s.enforce)?;
+        let mut allow = strict.allow_for(origin, now);
+        if !strict.grants.is_empty() {
+            let others: Vec<Vec<String>> = touched
+                .iter()
+                .filter_map(|f| Some(self.strict_for(f)?.allow_for(f, now)))
+                .collect();
+            allow.retain(|d| strict.allow.contains(d) || others.iter().all(|o| o.contains(d)));
+        }
+        Some(allow)
     }
 
     /// Does an entry of the exception list match this identity? Unsigned
@@ -515,6 +574,7 @@ pub fn add_path_aliases(cfg: &mut Config, alias: impl Fn(&Path) -> Option<PathBu
                 enforce: s.enforce,
                 linux_copy: s.linux_copy.clone(),
                 windows_copy: s.windows_copy,
+                grants: s.grants.clone(),
             });
         }
     }
@@ -660,6 +720,7 @@ mod tests {
                     enforce: false,
                     linux_copy: Default::default(),
                     windows_copy: None,
+                    grants: vec![],
                 },
                 Strict {
                     path: "/srv/GL/Vertraege".into(),
@@ -667,6 +728,7 @@ mod tests {
                     enforce: true,
                     linux_copy: Default::default(),
                     windows_copy: None,
+                    grants: vec![],
                 },
             ],
             ..Default::default()
@@ -696,6 +758,7 @@ mod tests {
                     enforce: false,
                     linux_copy: Default::default(),
                     windows_copy: None,
+                    grants: vec![],
                 },
                 Strict {
                     path: "/srv/HR".into(),
@@ -703,6 +766,7 @@ mod tests {
                     enforce: true,
                     linux_copy: Default::default(),
                     windows_copy: None,
+                    grants: vec![],
                 },
             ],
             ..Default::default()
@@ -812,6 +876,7 @@ mod path_tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..Default::default()
         };
@@ -889,6 +954,7 @@ mod path_tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..Default::default()
         };
@@ -904,5 +970,97 @@ mod path_tests {
         assert!(c
             .denies(&files, Some("203.0.113.9".parse().unwrap()), Some(443))
             .is_some());
+    }
+
+    fn granted(path: &str, to: &str, until: DateTime<Utc>) -> Config {
+        Config {
+            strict: vec![Strict {
+                path: "/srv/GL".into(),
+                allow: vec!["10.0.0.7".into()],
+                enforce: true,
+                grants: vec![Grant {
+                    path: path.into(),
+                    to: vec![to.into()],
+                    until,
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_grant_opens_one_file_to_one_destination_for_a_while() {
+        let later = Utc::now() + chrono::Duration::minutes(5);
+        let cfg = granted("offer/plan.pdf", "203.0.113.9:443", later);
+        let denied = |cfg: &Config, files: &[&str], ip: &str, port| {
+            let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+            cfg.denies(&files, Some(ip.parse().unwrap()), Some(port))
+                .is_some()
+        };
+        let plan = "/srv/GL/offer/plan.pdf";
+        assert!(!denied(&cfg, &[plan], "203.0.113.9", 443));
+        assert!(!denied(&cfg, &[plan], "10.0.0.7", 443), "the rule's list");
+        assert!(denied(&cfg, &[plan], "203.0.113.9", 80), "another port");
+        assert!(denied(&cfg, &[plan], "203.0.113.10", 443), "somebody else");
+        for other in ["/srv/GL/offer/plan.pdf.bak", "/srv/GL/offer", "/srv/GL/x"] {
+            assert!(denied(&cfg, &[other], "203.0.113.9", 443), "{other}");
+            assert!(
+                denied(&cfg, &[plan, other], "203.0.113.9", 443),
+                "a program that read {other} as well"
+            );
+        }
+        // A copy has no destination in the network sense and stays forbidden.
+        assert!(cfg.denies(&[plan.into()], None, None).is_some());
+
+        let over = granted("offer/plan.pdf", "203.0.113.9:443", Utc::now());
+        assert!(denied(&over, &[plan], "203.0.113.9", 443), "expired");
+        let all = granted("", "203.0.113.9", later);
+        assert!(!denied(&all, &["/srv/GL/x"], "203.0.113.9", 443));
+    }
+
+    #[test]
+    fn a_grant_ends_at_a_nested_strict_folder() {
+        let mut cfg = granted("", "203.0.113.9", Utc::now() + chrono::Duration::hours(1));
+        cfg.strict.push(Strict {
+            path: "/srv/GL/HR".into(),
+            ..Default::default()
+        });
+        let to = Some("203.0.113.9".parse().unwrap());
+        assert!(cfg.denies(&["/srv/GL/a".into()], to, None).is_none());
+        assert!(cfg.denies(&["/srv/GL/HR/a".into()], to, None).is_some());
+    }
+
+    #[test]
+    fn the_cage_opens_for_a_grant_only_while_it_covers_everything_read() {
+        let now = Utc::now();
+        let cfg = granted("plan.pdf", "203.0.113.9", now + chrono::Duration::hours(1));
+        let plan = PathBuf::from("/srv/GL/plan.pdf");
+        let secret = PathBuf::from("/srv/GL/secret.pdf");
+        let base = vec!["10.0.0.7".to_string()];
+        let open = vec!["10.0.0.7".to_string(), "203.0.113.9".to_string()];
+        let cage = |origin: &Path, touched: &[PathBuf], at| cfg.cage_allow(origin, touched, at);
+        let only_plan = std::slice::from_ref(&plan);
+        assert_eq!(cage(&plan, only_plan, now), Some(open));
+        let both = [secret, plan.clone()];
+        assert_eq!(cage(&plan, &both, now), Some(base.clone()));
+        let after = now + chrono::Duration::hours(1);
+        assert_eq!(cage(&plan, only_plan, after), Some(base));
+        assert_eq!(cage(Path::new("/tmp/x"), &[], now), None);
+    }
+
+    #[test]
+    fn a_grant_holds_under_the_other_names_of_the_folder() {
+        let until = Utc::now() + chrono::Duration::hours(1);
+        let mut cfg = granted("Offer\\Plan.pdf", "203.0.113.9", until);
+        cfg.strict[0].path = r"C:\Freigaben\GL".into();
+        add_path_aliases(&mut cfg, |_| Some(r"C:\FREIG~1\GL".into()));
+        let to = Some("203.0.113.9".parse().unwrap());
+        for f in [
+            r"c:\freigaben\gl\offer\plan.pdf",
+            r"C:\FREIG~1\GL\Offer\Plan.pdf",
+        ] {
+            assert!(cfg.denies(&[f.into()], to, None).is_none(), "{f}");
+        }
     }
 }

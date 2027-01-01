@@ -349,7 +349,10 @@ fn none_if_blank(s: &str) -> Option<String> {
     (!t.is_empty()).then(|| t.to_string())
 }
 
-fn endpoint_rules(r: &db::RuleRow, servers: &[db::FileServer]) -> Vec<deelpe_core::central::Rule> {
+pub(crate) fn endpoint_rules(
+    r: &db::RuleRow,
+    servers: &[db::FileServer],
+) -> Vec<deelpe_core::central::Rule> {
     use deelpe_core::rules::endpoint_rule_path;
     let w = r.to_wire();
     let mut paths: Vec<String> = if let Some(sv) = r
@@ -560,11 +563,23 @@ async fn report(
             .collect()
     } else {
         let servers = db::file_servers(&st.pool).await?;
+        let grants = db::grants(&st.pool, Some(agent.id)).await?;
         db::rules_for_endpoint(&st.pool, agent.id)
             .await?
             .iter()
             .flat_map(|r| {
                 let mut rules = endpoint_rules(r, &servers);
+                for rule in &mut rules {
+                    rule.grants = grants
+                        .iter()
+                        .filter(|g| r.strict && g.rule_id == r.id)
+                        .map(|g| deelpe_core::config::Grant {
+                            path: g.path.clone(),
+                            to: g.destinations.clone(),
+                            until: g.until,
+                        })
+                        .collect();
+                }
                 if agent.kind == "windows_client" && r.strict && r.enforce {
                     for rule in &mut rules {
                         // Legacy workstations delete whenever enforce is set.

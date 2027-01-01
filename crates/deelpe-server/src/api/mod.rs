@@ -30,6 +30,7 @@ mod alerts;
 mod assist;
 mod audit;
 mod content_rules;
+mod grants;
 pub(crate) mod guard;
 mod investigate;
 mod keys;
@@ -109,6 +110,8 @@ pub fn router(state: Shared, extra: Router<Shared>) -> Router {
             "/api/content-rules/{id}",
             axum::routing::put(content_rules::update).delete(content_rules::delete),
         )
+        .route("/api/grants", get(grants::grants).post(grants::create))
+        .route("/api/grants/{id}", delete(grants::end))
         .route("/api/guard", get(guard::guard))
         .route(
             "/api/guard/profiles/{name}",
@@ -316,6 +319,7 @@ mod tests {
             ("Alert", db::ALERT_COLS, &[]),
             // Computed by the rule list from the reported shares.
             ("Rule", db::RULE_COLS, &["misses_endpoints"]),
+            ("Grant", db::GRANT_COLS, &[]),
             // Both computed by `AgentView`.
             ("Agent", db::AGENT_COLS, &["online", "tamper_protection"]),
             ("Source", db::SOURCE_COLS, &[]),
@@ -814,6 +818,7 @@ mod tests {
             "/api/alerts/1/explain",
             "/api/investigate",
             "/api/rules",
+            "/api/grants",
             "/api/guard",
             "/api/agents",
             "/api/sources",
@@ -1181,6 +1186,126 @@ mod tests {
                 "content_rule_create",
                 "content_rule_update",
                 "content_rule_delete"
+            ]
+        );
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_permission_reaches_its_device_only_and_ends(pool: sqlx::PgPool) {
+        use crate::state::{PeerAddr, PeerCert};
+        let admin = test_session(&pool, "admin").await;
+        let viewer = test_session(&pool, "viewer").await;
+        let st = test_app(pool.clone());
+        let ui = router(st.clone(), Router::new());
+        let cookie = ("cookie", admin.as_str());
+        let agent = |key: &'static str, kind: &'static str| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query_scalar::<_, Uuid>(
+                    "INSERT INTO agents (id,name,kind,version,cert_fingerprint,cert_not_after)
+                    VALUES ($1,$2,$3,'test',$4,now()+interval '1 day') RETURNING id",
+                )
+                .bind(Uuid::new_v4())
+                .bind(key)
+                .bind(kind)
+                .bind(key.repeat(64))
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+            }
+        };
+        let (a, _b) = (agent("a", "linux").await, agent("b", "linux").await);
+        let (win, server) = (
+            agent("c", "windows_client").await,
+            agent("d", "windows_server").await,
+        );
+        let rule: Uuid = sqlx::query_scalar(
+            "INSERT INTO rules (name, path, strict, enforce) VALUES ('GL', '/srv/GL', true, true) RETURNING id",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let granted = |key: &'static str| {
+            let peer = crate::agent::router(st.clone())
+                .layer(Extension(PeerCert(key.repeat(64))))
+                .layer(Extension(PeerAddr("10.0.0.9:1".parse().unwrap())));
+            async move {
+                let r = send(&peer, "POST", "/agent/report", ("x-test", "1"), json!({})).await;
+                response_json(r).await["config"]["rules"][0]["grants"].clone()
+            }
+        };
+        let body = json!({"rule_id":rule,"agent_id":a,"path":"/srv/GL/plan.pdf",
+            "destinations":[" 203.0.113.9:443 ",""],"minutes":60,"reason":"tender"});
+        let post = |who, b| send(&ui, "POST", "/api/grants", ("cookie", who), b);
+
+        let refused = post(&viewer, body.clone()).await.status();
+        assert_eq!(refused, StatusCode::FORBIDDEN);
+        for (field, wrong) in [
+            ("minutes", json!(1)),
+            ("minutes", json!(7 * 24 * 60 + 1)),
+            ("reason", json!(" ")),
+            ("destinations", json!([])),
+            ("destinations", json!(["not a host"])),
+            ("path", json!("/srv/HR/x")),
+            ("agent_id", json!(win)),
+            ("agent_id", json!(server)),
+            ("rule_id", json!(Uuid::new_v4())),
+        ] {
+            let mut b = body.clone();
+            b[field] = wrong.clone();
+            let status = post(&admin, b).await.status();
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{field} {wrong}");
+        }
+        assert!(granted("a").await.is_null());
+
+        let before = db::agent_settings(&pool).await.unwrap().generation;
+        let made = post(&admin, body.clone()).await;
+        assert_eq!(made.status(), StatusCode::OK);
+        let made = response_json(made).await;
+        let after = db::agent_settings(&pool).await.unwrap().generation;
+        assert!(after > before, "the agents have to hear of it");
+        let g = granted("a").await;
+        assert_eq!(
+            (&g[0]["path"], &g[0]["to"], &g[0]["until"]),
+            (
+                &json!("plan.pdf"),
+                &json!(["203.0.113.9:443"]),
+                &made["until"]
+            )
+        );
+        assert!(granted("b").await.is_null(), "another device");
+
+        let list = || async { response_json(get(&ui, "/api/grants", &admin).await).await };
+        assert_eq!(list().await[0]["rule_name"], "GL");
+        let set = |sql: &'static str| sqlx::query(sql).execute(&pool);
+        set("UPDATE rules SET path = '/srv/HR'").await.unwrap();
+        assert!(granted("a").await.is_null(), "not for another folder");
+        set("UPDATE rules SET path = '/srv/GL'").await.unwrap();
+        set("UPDATE transfer_grants SET until = now()")
+            .await
+            .unwrap();
+        assert!(granted("a").await.is_null(), "expired");
+        assert_eq!(list().await, json!([]));
+
+        let made = response_json(post(&admin, body).await).await;
+        let path = format!("/api/grants/{}", made["id"].as_str().unwrap());
+        let end = || send(&ui, "DELETE", &path, cookie, json!(null));
+        assert_eq!(end().await.status(), StatusCode::NO_CONTENT);
+        assert_eq!(end().await.status(), StatusCode::NOT_FOUND);
+        assert!(granted("a").await.is_null(), "ended by hand");
+        let log: Vec<(String, String)> = sqlx::query_as(
+            "SELECT action, detail->>'reason' FROM audit_log WHERE action LIKE 'grant_%' ORDER BY id",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let entry = |a: &str| (a.to_string(), "tender".to_string());
+        assert_eq!(
+            log,
+            [
+                entry("grant_create"),
+                entry("grant_create"),
+                entry("grant_end")
             ]
         );
     }

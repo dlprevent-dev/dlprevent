@@ -524,6 +524,10 @@ pub struct Rule {
     /// refuses them too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub linux_guard_exceptions: Vec<crate::config::GuardException>,
+    /// Temporary permissions for this agent (only with `strict`). An agent
+    /// from before this field keeps refusing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<crate::config::Grant>,
     pub hard_max_files: u32,
     pub window_secs: u32,
     #[serde(default)]

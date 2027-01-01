@@ -12,6 +12,7 @@
   import SearchBox from '../lib/SearchBox.svelte';
   import SortHeader from '../lib/SortHeader.svelte';
   import PickList from '../lib/PickList.svelte';
+  import Grants from '../lib/Grants.svelte';
   import { ask } from '../lib/confirm.svelte';
 
   let editing = $state<Partial<Rule> | null>(null);
@@ -239,6 +240,8 @@
   </div>
   {/if}
 </div>
+
+<Grants {rules} {agents} {admin} />
 
 {#if editing}
   <Modal wide title={editing.id ? 'Edit rule' : 'New rule'}

@@ -888,6 +888,7 @@ async fn apply_central_config(
             enforce: r.enforce,
             linux_copy: r.linux_copy.clone(),
             windows_copy: None,
+            grants: r.grants.clone(),
         })
         .collect();
     let old = std::mem::take(&mut cstate.managed);
@@ -971,7 +972,7 @@ fn fresh_touches(corr: &mut Correlator) -> Vec<(u32, String, Vec<String>, bool)>
         if pid != reader && Some(pid) != parent {
             continue;
         }
-        let Some(x) = corr.config().strict_for(&origin).filter(|x| x.enforce) else {
+        let Some(allow) = corr.cage_allow(pid, &origin) else {
             continue;
         };
         let name = corr
@@ -986,7 +987,7 @@ fn fresh_touches(corr: &mut Correlator) -> Vec<(u32, String, Vec<String>, bool)>
         } else {
             name
         };
-        out.push((pid, name, x.allow.clone(), pid == reader));
+        out.push((pid, name, allow, pid == reader));
     }
     out
 }
