@@ -25,6 +25,7 @@
     agent_enroll: 'Agent enrolled', agent_revoke: 'Agent revoked', source_new: 'New source', source_update: 'Source changed', source_delete: 'Source deleted',
     token_create: 'Token created', token_delete: 'Token deleted', user_create: 'User created', user_delete: 'User deleted', password_change: 'Password changed', settings_update: 'Settings changed',
     content_rule_create: 'Content rule created', content_rule_update: 'Content rule changed', content_rule_delete: 'Content rule deleted',
+    grant_create: 'Temporary permission given', grant_end: 'Temporary permission ended',
     quarantine_queued: 'Quarantine action queued', quarantine_result: 'Quarantine result',
     binary_upload: 'Agent program uploaded', binary_remove: 'Agent program removed',
     tamper_protection: 'Tamper protection switched', agent_maintenance: 'Agent released for maintenance', agent_maintenance_end: 'Maintenance ended',

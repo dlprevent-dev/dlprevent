@@ -490,7 +490,7 @@ pub fn verdict(cfg: &Config, req: &Request) -> Option<String> {
     if req
         .url
         .as_deref()
-        .is_some_and(|u| deelpe_core::allow::allows_host(&strict.allow, u))
+        .is_some_and(|u| deelpe_core::allow::allows_host(&strict.allow_for(file, Utc::now()), u))
     {
         return None;
     }
@@ -1623,6 +1623,7 @@ mod tests {
                 enforce,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..Default::default()
         }
@@ -1882,6 +1883,27 @@ mod tests {
             verdict(&ip_only, &ok).is_some(),
             "IP-Eintrag deckt keinen Hostnamen"
         );
+    }
+
+    #[test]
+    fn a_temporary_permission_lets_one_file_through_until_it_ends() {
+        let mut c = cfg(true);
+        c.strict[0].grants = vec![deelpe_core::config::Grant {
+            path: "Offers/Plan.pdf".into(),
+            to: vec!["partner.example".into()],
+            until: Utc::now() + chrono::Duration::minutes(5),
+        }];
+        let upload = |file: &str, url: &str| asked(&upload(b"t", file, url));
+        let plan = upload(r"\\srv\GL\offers\plan.pdf", "https://partner.example/in");
+        assert_eq!(verdict(&c, &plan), None);
+        for (file, url) in [
+            (r"\\srv\GL\offers\other.pdf", "https://partner.example/in"),
+            (r"\\srv\GL\offers\plan.pdf", "https://gemini.google.com/app"),
+        ] {
+            assert!(verdict(&c, &upload(file, url)).is_some(), "{file} {url}");
+        }
+        c.strict[0].grants[0].until = Utc::now();
+        assert!(verdict(&c, &plan).is_some(), "expired");
     }
 
     /// A paste from the clipboard carries no path. Today we pass no verdict

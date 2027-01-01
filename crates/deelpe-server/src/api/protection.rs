@@ -44,7 +44,7 @@ pub(super) struct CodeBody {
     reason: String,
 }
 
-fn reason(text: &str) -> Result<&str, ApiError> {
+pub(super) fn reason(text: &str) -> Result<&str, ApiError> {
     let text = text.trim();
     if text.is_empty() || text.chars().count() > 200 {
         return Err(bad("a reason is needed (at most 200 characters)"));

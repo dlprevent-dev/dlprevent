@@ -21,6 +21,11 @@ export interface Rule {
   /** No workstation, Mac or Linux device gets this rule: no file server shares a folder of that name. */
   misses_endpoints?: boolean;
 }
+/** A temporary permission in force. `path` is relative to the folder of the rule; empty: all of it. */
+export interface Grant {
+  id: string; rule_id: string; rule_name: string; rule_path: string; agent_id: string; agent_name: string;
+  path: string; destinations: string[]; reason: string; created_by: string; created_at: string; until: string;
+}
 export type ContentPattern =
   | { builtin: string }
   | { keyword: { text: string; whole_word: boolean; case_sensitive: boolean } }

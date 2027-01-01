@@ -330,6 +330,8 @@ impl RuleRow {
             windows_copy: None,
             linux_guard: self.linux_guard.clone(),
             linux_guard_exceptions: self.linux_guard_exceptions.0.clone(),
+            // Per device; `agent::report` adds them.
+            grants: Vec::new(),
             linux_copy: self.linux_copy.0.clone(),
             hard_max_files: self.hard_max_files.max(1) as u32,
             window_secs: self.window_secs.max(1) as u32,
@@ -346,6 +348,42 @@ pub async fn all_rules(pool: &PgPool) -> Result<Vec<RuleRow>> {
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
         "SELECT {RULE_COLS} FROM rules ORDER BY name"
     )))
+    .fetch_all(pool)
+    .await?)
+}
+
+/// A temporary permission as the dashboard lists it.
+#[derive(Debug, Clone, FromRow, Serialize)]
+pub struct GrantRow {
+    pub id: Uuid,
+    pub rule_id: Uuid,
+    pub rule_name: String,
+    pub rule_path: String,
+    pub agent_id: Uuid,
+    pub agent_name: String,
+    pub path: String,
+    pub destinations: Vec<String>,
+    pub reason: String,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+    pub until: DateTime<Utc>,
+}
+
+/// The names of the columns [`grants`] delivers.
+#[cfg(test)]
+pub const GRANT_COLS: &str = "id, rule_id, rule_name, rule_path, agent_id, agent_name, path, destinations, reason, created_by, created_at, until";
+
+/// The permissions in force, of one device or of all. One made for another
+/// folder than the rule has now is not: see migration 0034.
+pub async fn grants(pool: &PgPool, agent: Option<Uuid>) -> Result<Vec<GrantRow>> {
+    Ok(sqlx::query_as(
+        "SELECT g.id, g.rule_id, r.name AS rule_name, g.rule_path, g.agent_id, a.name AS agent_name, \
+         g.path, g.destinations, g.reason, g.created_by, g.created_at, g.until \
+         FROM transfer_grants g JOIN rules r ON r.id = g.rule_id AND r.path = g.rule_path \
+         JOIN agents a ON a.id = g.agent_id \
+         WHERE g.until > now() AND ($1::uuid IS NULL OR g.agent_id = $1) ORDER BY g.until",
+    )
+    .bind(agent)
     .fetch_all(pool)
     .await?)
 }

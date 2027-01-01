@@ -217,6 +217,9 @@ can judge, and it stays the operator's responsibility.
   service does not just report them but blocks: the browser upload before
   the first byte, the network of the sending program, the copy that left the
   folder.
+- **Temporary permissions.** One device may send a file or a folder out of a
+  strict folder to destinations you name, for 5 minutes to 7 days. It
+  [ends by itself](docs/SERVER.md#temporary-permissions), offline too.
 - **Copying out of a strict folder is forbidden as well** — to local disk,
   a USB stick or a network drive. The Mac reports copies. Strict rules with
   **Enforce** have separate choices for [Windows workstations](docs/INSTALL.md#windows-copy-actions)

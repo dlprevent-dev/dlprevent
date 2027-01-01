@@ -210,6 +210,7 @@ fn config_wire_format() {
             windows_copy: None,
             linux_guard: None,
             linux_guard_exceptions: vec![],
+            grants: vec![],
             hard_max_files: 100,
             window_secs: 60,
             ad_lock: false,
@@ -228,6 +229,16 @@ fn config_wire_format() {
         serde_json::to_string(&c).unwrap(),
         r#"{"api_version":1,"generation":4,"report_interval_secs":30,"learn_days":7,"rules":[{"id":"r1","name":"GL","path":"/Volumes/GL","allowed_groups":["GL-Mitglieder"],"lockdown":false,"allow_destinations":["10.0.0.7:443"],"strict":true,"enforce":true,"hard_max_files":100,"window_secs":60,"ad_lock":false,"enabled":true}]}"#
     );
+    // A temporary permission travels with its rule.
+    let mut with_grant = c.clone();
+    with_grant.rules[0].grants = vec![deelpe_core::config::Grant {
+        path: "Offers/plan.pdf".into(),
+        to: vec!["203.0.113.9:443".into()],
+        until: "2027-01-01T12:00:00Z".parse().unwrap(),
+    }];
+    let json = serde_json::to_string(&with_grant).unwrap();
+    let wire = r#""grants":[{"path":"Offers/plan.pdf","to":["203.0.113.9:443"],"until":"2027-01-01T12:00:00Z"}]"#;
+    assert!(json.contains(wire), "{json}");
     // An empty allowlist does not appear in the answer: the line above still
     // holds byte for byte, and an agent from before the field can read it.
     let with_allow = AgentConfig {

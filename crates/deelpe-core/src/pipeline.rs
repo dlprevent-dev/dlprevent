@@ -236,6 +236,7 @@ mod tests {
                 enforce,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..Default::default()
         }

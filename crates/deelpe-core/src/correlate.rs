@@ -689,6 +689,13 @@ impl Correlator {
         self.touched.get(&pid).map(|t| &t.identity)
     }
 
+    /// The allow list for the cage of a process that just read `origin`, see
+    /// [`Config::cage_allow`].
+    pub fn cage_allow(&self, pid: u32, origin: &Path) -> Option<Vec<String>> {
+        let touched = self.touched.get(&pid).map_or(&[][..], |t| &t.files);
+        self.cfg.cage_allow(origin, touched, Utc::now())
+    }
+
     pub fn config(&self) -> &Config {
         &self.cfg
     }
@@ -2314,6 +2321,7 @@ mod tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..cfg()
         };
@@ -2351,6 +2359,7 @@ mod tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..cfg()
         };
@@ -2392,6 +2401,7 @@ mod tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..cfg()
         };
@@ -2441,6 +2451,7 @@ mod tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..cfg()
         };
@@ -2489,6 +2500,7 @@ mod tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..cfg()
         };
@@ -2537,6 +2549,7 @@ mod tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..cfg()
         };
@@ -2562,6 +2575,7 @@ mod tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..cfg
         };
@@ -2586,6 +2600,7 @@ mod tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..cfg()
         };
@@ -2626,6 +2641,7 @@ mod tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..cfg()
         };
@@ -3051,6 +3067,30 @@ mod tests {
     }
 
     #[test]
+    fn the_cage_list_follows_what_the_process_really_read() {
+        let now = Utc::now();
+        let mut c = Correlator::new(Config {
+            strict: vec![crate::config::Strict {
+                path: "/w/GL".into(),
+                enforce: true,
+                grants: vec![crate::config::Grant {
+                    path: "plan.pdf".into(),
+                    to: vec!["203.0.113.9".into()],
+                    until: now + Duration::hours(1),
+                }],
+                ..Default::default()
+            }],
+            ..cfg()
+        });
+        let plan = Path::new("/w/GL/plan.pdf");
+        c.ingest(&open(proc_(7), "/w/GL/plan.pdf", now));
+        assert_eq!(c.cage_allow(7, plan), Some(vec!["203.0.113.9".into()]));
+        c.ingest(&open(proc_(7), "/w/GL/secret.pdf", now));
+        c.ingest(&open(proc_(7), "/w/GL/plan.pdf", now));
+        assert_eq!(c.cage_allow(7, plan), Some(vec![]), "the secret counts");
+    }
+
+    #[test]
     fn strict_folder_denies_everything_but_the_allowlist() {
         let cfg = Config {
             watched: vec!["/w".into()],
@@ -3060,6 +3100,7 @@ mod tests {
                 enforce: false,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..cfg()
         };
@@ -3113,6 +3154,7 @@ mod tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..cfg()
         };
@@ -3164,6 +3206,7 @@ mod tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..cfg()
         };
@@ -3201,6 +3244,7 @@ mod tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..cfg()
         };
@@ -3236,6 +3280,7 @@ mod tests {
                 enforce: false,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..cfg()
         };
@@ -3294,6 +3339,7 @@ mod tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..cfg()
         };
@@ -3340,6 +3386,7 @@ mod tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             ..cfg()
         };
@@ -4421,6 +4468,7 @@ mod tests {
                 enforce: true,
                 linux_copy: Default::default(),
                 windows_copy: None,
+                grants: vec![],
             }],
             min_bytes_out: 1000,
             ..Default::default()

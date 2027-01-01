@@ -739,8 +739,8 @@ pub async fn run(mut stop: tokio::sync::watch::Receiver<bool>) -> Result<()> {
 fn fresh_touches(s: &mut State) -> Vec<(u32, Vec<String>)> {
     let mut out = Vec::new();
     for (pid, origin) in s.corr.drain_tainted() {
-        if let Some(x) = s.corr.config().strict_for(&origin).filter(|x| x.enforce) {
-            out.push((pid, x.allow.clone()));
+        if let Some(allow) = s.corr.cage_allow(pid, &origin) {
+            out.push((pid, allow));
         }
     }
     out
@@ -855,6 +855,7 @@ fn to_config(c: &AgentConfig, skipped: &mut Vec<String>) -> Config {
                 enforce: r.enforce || r.windows_copy.is_some(),
                 linux_copy: Default::default(),
                 windows_copy: r.windows_copy,
+                grants: r.grants.clone(),
             })
             .collect(),
         c.learn_days,
