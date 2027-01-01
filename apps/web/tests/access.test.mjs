@@ -30,7 +30,7 @@ test('dashboard restricts administration and presents alarms separately from not
         }
         assert.ok(body.includes('href="/"') && body.includes('href="/alerts"') && body.includes('href="/account"'), `${role}: everyone has an account page`);
         assert.equal(body.includes('<h1>Account</h1>'), path === '/account', `${role}: account page at ${path}`);
-        assert.equal(body.includes('Administrators only'), role === 'viewer' && restricted.includes(path), `${role}: direct URL ${path}`);
+        assert.equal(body.includes('Not for this account'), role === 'viewer' && restricted.includes(path), `${role}: direct URL ${path}`);
         if (path === '/alerts') {
           assert.match(body, /aria-label="Category"/);
           assert.match(body, /aria-pressed="true"[^>]*>Alerts<\/button>/);
@@ -41,6 +41,18 @@ test('dashboard restricts administration and presents alarms separately from not
           assert.match(verdicts, /value="deviation"/);
           assert.doesNotMatch(verdicts, /value="(?:new|flagged|no_profile|known|learning)"/);
         }
+      }
+    }
+    // An operator gets the daily work, and without the whole fleet less of it.
+    for (const scoped of [false, true]) {
+      session.user = { id: 'test-user', name: 'Test', role: 'viewer', operator: true, scoped, second_factor_required: false };
+      const open = ['/quarantine', '/agents', '/sources', ...(scoped ? [] : ['/rules'])];
+      for (const path of restricted) {
+        route.path = path;
+        const { body } = render(App);
+        assert.equal(body.includes(`href="${path}"`), open.includes(path), `operator, scoped ${scoped}: navigation ${path}`);
+        assert.equal(body.includes('Not for this account'), !open.includes(path), `operator, scoped ${scoped}: direct URL ${path}`);
+        assert.ok(!body.includes('Enroll agent'), `operator: no enrolment at ${path}`);
       }
     }
     // Second factor required and none set up: nothing but the account page,

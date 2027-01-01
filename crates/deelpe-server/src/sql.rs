@@ -26,6 +26,7 @@ pub enum Arg {
     Uuid(Option<Uuid>),
     I64(i64),
     I64Opt(Option<i64>),
+    Uuids(Option<Vec<Uuid>>),
 }
 
 #[derive(Debug, Default)]
@@ -63,6 +64,13 @@ impl Binder {
         self.push(Arg::Uuid(v))
     }
 
+    /// The condition that `device` (an SQL expression, never a request value)
+    /// is one the account sees (`User::scope`).
+    pub fn scope(&mut self, device: &str, scope: Option<&Vec<Uuid>>) -> String {
+        let p = self.push(Arg::Uuids(scope.cloned()));
+        format!("({p}::uuid[] IS NULL OR {device} = ANY({p}))")
+    }
+
     pub fn i64(&mut self, v: i64) -> String {
         self.push(Arg::I64(v))
     }
@@ -85,6 +93,7 @@ impl Binder {
                 Arg::Uuid(v) => q.bind(v),
                 Arg::I64(v) => q.bind(v),
                 Arg::I64Opt(v) => q.bind(v),
+                Arg::Uuids(v) => q.bind(v),
             };
         }
         q
@@ -102,6 +111,7 @@ impl Binder {
                 Arg::Uuid(v) => q.bind(v),
                 Arg::I64(v) => q.bind(v),
                 Arg::I64Opt(v) => q.bind(v),
+                Arg::Uuids(v) => q.bind(v),
             };
         }
         q

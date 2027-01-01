@@ -72,8 +72,8 @@ async fn open_session(
     ip: IpAddr,
     how: &str,
 ) -> Result<Response, ApiError> {
-    let (external, directory): (bool, bool) =
-        sqlx::query_as("SELECT external, directory FROM users WHERE id = $1")
+    let (external, directory, scoped): (bool, bool, bool) =
+        sqlx::query_as("SELECT external, directory, scoped FROM users WHERE id = $1")
             .bind(id)
             .fetch_one(&st.pool)
             .await?;
@@ -97,6 +97,7 @@ async fn open_session(
         )
         .await);
     }
+    let access = auth::access(st, id, &role, scoped).await?;
     st.login_ok(ip);
     let sid = auth::new_session(&st.pool, id).await?;
     let user = User {
@@ -105,6 +106,8 @@ async fn open_session(
         role,
         refreshed_cookie: None,
         second_factor_required: auth::second_factor_required(&st.pool, id).await?,
+        operator: access.operator,
+        scope: access.scope,
     };
     db::audit(
         &st.pool,

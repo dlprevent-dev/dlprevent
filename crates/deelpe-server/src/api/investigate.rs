@@ -1009,7 +1009,7 @@ async fn run(pool: &PgPool, q: &AlertQuery, tz: Tz) -> anyhow::Result<Findings> 
 /// the analyst's tool, and the dossier it leads to is one.
 pub(super) async fn investigate(
     State(st): State<Shared>,
-    _u: Admin,
+    _u: Operator,
     Query(q): Query<AlertQuery>,
     Query(tz): Query<TzQuery>,
 ) -> R<Findings> {
@@ -1033,7 +1033,7 @@ const MAX_QUESTION: usize = 500;
 /// dossier went to this model before, the answer it gave then.
 pub(super) async fn summary(
     State(st): State<Shared>,
-    Admin(user): Admin,
+    Operator(user): Operator,
     Query(q): Query<AlertQuery>,
     Query(tzq): Query<TzQuery>,
     Json(body): Json<SummaryBody>,

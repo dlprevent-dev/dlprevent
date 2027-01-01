@@ -1,7 +1,7 @@
 export type Role = 'admin' | 'viewer';
 /** `second_factor_required`: the role has to have a second factor and the
  *  account has none — until then the server only allows the account page. */
-export interface User { id: string; name: string; role: Role; second_factor_required: boolean ; timezone?: string }
+export interface User { id: string; name: string; role: Role; second_factor_required: boolean; operator: boolean; scoped: boolean; timezone?: string }
 export interface Alert {
   id: number; kind: 'endpoint' | 'access' | 'tamper'; agent_id: string | null; source_id: string | null; origin_name: string;
   external_id: string; at: string; last_at: string | null; user_key: string | null; user_display: string | null;

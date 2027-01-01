@@ -5,7 +5,7 @@ use deelpe_core::quarantine::{Action, Command, Reply, Sync, BATCH, PAGE};
 use serde_json::Value;
 use sqlx::PgPool;
 
-pub(super) async fn list(State(st): State<Shared>, _: Admin) -> R<Vec<Value>> {
+pub(super) async fn list(State(st): State<Shared>, Operator(user): Operator) -> R<Vec<Value>> {
     let rows = sqlx::query_scalar(
         "SELECT to_jsonb(q) || jsonb_build_object(
              'agent', a.name, 'kind', a.kind, 'last_seen', a.last_seen, 'revoked', a.revoked_at IS NOT NULL,
@@ -13,9 +13,11 @@ pub(super) async fn list(State(st): State<Shared>, _: Admin) -> R<Vec<Value>> {
          FROM quarantine q JOIN agents a ON a.id = q.agent_id
          LEFT JOIN alerts l ON COALESCE(l.agent_id,l.source_id) = q.agent_id
             AND l.agent_id = q.agent_id AND l.external_id = q.metadata->>'alert_id'
-         WHERE q.present OR q.pending IS NOT NULL OR q.result = 'failed'
+         WHERE (q.present OR q.pending IS NOT NULL OR q.result = 'failed')
+           AND ($1::uuid[] IS NULL OR q.agent_id = ANY($1))
          ORDER BY (q.pending IS NOT NULL) DESC, (q.metadata->>'quarantined_at')::timestamptz DESC",
     )
+    .bind(&user.scope)
     .fetch_all(&st.pool)
     .await?;
     Ok(Json(rows))

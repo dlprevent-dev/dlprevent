@@ -49,7 +49,7 @@ async fn find(st: &Shared, id: Uuid) -> Result<GrantRow, ApiError> {
     all.into_iter().find(|g| g.id == id).ok_or_else(not_found)
 }
 
-pub(super) async fn grants(State(st): State<Shared>, _u: Admin) -> R<Vec<GrantRow>> {
+pub(super) async fn grants(State(st): State<Shared>, _u: Operator) -> R<Vec<GrantRow>> {
     Ok(Json(db::grants(&st.pool, None).await?))
 }
 

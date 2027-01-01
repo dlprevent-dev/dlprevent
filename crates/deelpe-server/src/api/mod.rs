@@ -4,7 +4,7 @@
 //!
 //! One module per resource; here is only what all of them need: the router,
 //! the origin check and the full-text search.
-use crate::auth::{self, bad, not_found, Admin, ApiError, User};
+use crate::auth::{self, bad, not_found, Admin, ApiError, Operator, User};
 use crate::db::{
     self, AgentRow, AlertRow, RuleRow, SourceRow, AGENT_COLS, ALERT_COLS, RULE_COLS, SOURCE_COLS,
 };
@@ -3616,7 +3616,331 @@ mod tests {
         }
     }
 
-    /// Every writing route checks `Admin`. Reads the sources under
+    /// Operators are named `op…`, and accounts with `scoped` see what stands
+    /// in the setting `test_scope`.
+    fn fake_access(
+        st: Shared,
+        id: Uuid,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<auth::Access>> + Send>>
+    {
+        Box::pin(async move {
+            let (name, scoped): (String, bool) =
+                sqlx::query_as("SELECT name, scoped FROM users WHERE id = $1")
+                    .bind(id)
+                    .fetch_one(&st.pool)
+                    .await?;
+            anyhow::ensure!(name != "broken", "no answer");
+            let scope: Option<Vec<Uuid>> = if scoped {
+                let v: serde_json::Value =
+                    sqlx::query_scalar("SELECT value FROM settings WHERE key = 'test_scope'")
+                        .fetch_one(&st.pool)
+                        .await?;
+                Some(serde_json::from_value(v)?)
+            } else {
+                None
+            };
+            Ok(auth::Access {
+                operator: name.starts_with("op"),
+                scope,
+            })
+        })
+    }
+
+    async fn access_app(pool: &sqlx::PgPool) -> Router {
+        let mut st = test_app(pool.clone());
+        std::sync::Arc::get_mut(&mut st).unwrap().access = Some(fake_access);
+        with_peer(router(st, Router::new()))
+    }
+
+    async fn session_of(pool: &sqlx::PgPool, name: &str, scoped: bool) -> String {
+        let id: Uuid = sqlx::query_scalar(
+            "INSERT INTO users (name, pw_hash, role, scoped) VALUES ($1, '', 'viewer', $2) RETURNING id",
+        )
+        .bind(name)
+        .bind(scoped)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        format!(
+            "{}={}",
+            auth::COOKIE,
+            auth::new_session(pool, id).await.unwrap()
+        )
+    }
+
+    /// Every route of this API as (method, path), from the source of the two
+    /// routers.
+    fn all_routes() -> Vec<(&'static str, String)> {
+        let mut out = Vec::new();
+        for src in [include_str!("mod.rs"), include_str!("../binaries.rs")] {
+            let src = src.split("#[cfg(test)]").next().unwrap();
+            // Put together, or whoever reads this file the same way finds a
+            // route here.
+            for call in src.split(concat!(".", "route(")).skip(1) {
+                let Some(rest) = call.trim_start().strip_prefix('"') else {
+                    continue;
+                };
+                let (path, handlers) = rest.split_once('"').unwrap();
+                for (method, verb) in [
+                    ("GET", "get("),
+                    ("POST", "post("),
+                    ("PUT", "put("),
+                    ("DELETE", "delete("),
+                ] {
+                    let named = handlers.match_indices(verb).any(|(i, _)| {
+                        !handlers[..i].ends_with(|c: char| c.is_ascii_alphanumeric() || c == '_')
+                    });
+                    if named {
+                        out.push((method, path.to_string()));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_account_with_a_scope_reaches_listed_routes_only(pool: sqlx::PgPool) {
+        db::set_setting(&pool, "test_scope", json!([]))
+            .await
+            .unwrap();
+        let app = access_app(&pool).await;
+        let cookie = session_of(&pool, "op-scoped", true).await;
+        // Signing in and out asks for no session.
+        let public = |p: &str| {
+            p.starts_with("/api/login")
+                || p == "/api/logout"
+                || p.starts_with("/api/sso/") && p != "/api/sso/test"
+        };
+        let (mut open, mut closed) = (0, 0);
+        for (method, path) in all_routes() {
+            if !path.starts_with("/api/") || public(&path) {
+                continue;
+            }
+            let id = Uuid::new_v4().to_string();
+            let real: Vec<&str> = path
+                .split('/')
+                .map(|s| if s.starts_with('{') { &id } else { s })
+                .collect();
+            let real = real.join("/");
+            let refused = "limited to part of the fleet";
+            let r = send(
+                &app,
+                method,
+                &real,
+                (header::COOKIE.as_str(), &cookie),
+                json!({}),
+            )
+            .await;
+            let status = r.status();
+            let body = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+            let refused =
+                status == StatusCode::FORBIDDEN && String::from_utf8_lossy(&body).contains(refused);
+            if auth::open_to_scoped(method, &real) {
+                assert!(!refused, "{method} {path} is on the list");
+                open += 1;
+            } else {
+                assert!(refused, "{method} {path} answered {status}");
+                closed += 1;
+            }
+        }
+        assert_eq!(open, auth::SCOPED_ROUTES.len(), "a listed route is gone");
+        assert!(closed > 50, "routes not found ({closed})");
+    }
+
+    /// Two sites with one agent and one source each: nothing of the other
+    /// one, neither in rows nor in totals.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn a_scope_hides_the_other_site_everywhere(pool: sqlx::PgPool) {
+        let mut sites = Vec::new();
+        for site in ["bern", "genf"] {
+            let agent: Uuid = sqlx::query_scalar("INSERT INTO agents (id, name, kind, cert_fingerprint, cert_not_after, last_seen) VALUES (gen_random_uuid(), $1, 'linux', $1, now(), now()) RETURNING id")
+                .bind(format!("pc-{site}")).fetch_one(&pool).await.unwrap();
+            let source: Uuid = sqlx::query_scalar(
+                "INSERT INTO sources (name, kind, address) VALUES ($1, 'synology', $2) RETURNING id",
+            )
+            .bind(format!("nas-{site}"))
+            .bind(if site == "bern" { "10.0.0.1" } else { "10.0.0.2" })
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            let mut alerts = Vec::new();
+            for (kind, a, s) in [
+                ("endpoint", Some(agent), None),
+                ("access", None, Some(source)),
+            ] {
+                let id: i64 = sqlx::query_scalar("INSERT INTO alerts (kind, agent_id, source_id, origin_name, external_id, at, verdict, detail) VALUES ($1, $2, $3, $4, '1', now(), 'denied', '{}') RETURNING id")
+                    .bind(kind).bind(a).bind(s).bind(site).fetch_one(&pool).await.unwrap();
+                alerts.push(id);
+            }
+            sqlx::query("INSERT INTO access_counts (origin, path, user_key, user_display, bucket, files, bytes) VALUES ($1, $2, 'u', 'u', now(), 7, 70)")
+                .bind(source).bind(format!("/{site}")).execute(&pool).await.unwrap();
+            sqlx::query("INSERT INTO quarantine (agent_id, entry_id, metadata, present) VALUES ($1, 'e', $2, true)")
+                .bind(agent).bind(json!({ "original": format!("/{site}/x"), "quarantined_at": "2027-01-01T00:00:00Z" })).execute(&pool).await.unwrap();
+            sqlx::query(
+                "INSERT INTO rules (name, path, scope, agent_id) VALUES ($1, '/x', 'agent', $2)",
+            )
+            .bind(site)
+            .bind(agent)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sites.push((agent, source, alerts));
+        }
+        let (bern, genf) = (&sites[0], &sites[1]);
+        db::set_setting(&pool, "test_scope", json!([bern.0, bern.1]))
+            .await
+            .unwrap();
+        let app = access_app(&pool).await;
+        let cookie = session_of(&pool, "op-bern", true).await;
+
+        for (path, rows) in [
+            ("/api/alerts", 2),
+            ("/api/agents", 1),
+            ("/api/sources", 1),
+            ("/api/quarantine", 1),
+        ] {
+            let body = response_json(get(&app, path, &cookie).await).await;
+            assert_eq!(body.as_array().unwrap().len(), rows, "{path}");
+            assert!(!body.to_string().contains("genf"), "{path}: {body}");
+        }
+        let o = response_json(get(&app, "/api/overview", &cookie).await).await;
+        assert!(!o.to_string().contains("genf"), "{o}");
+        for (field, n) in [
+            ("agents", 1),
+            ("agents_online", 1),
+            ("sources", 1),
+            ("rules", 1),
+            ("alerts_open", 2),
+            ("alerts_24h", 2),
+        ] {
+            assert_eq!(o[field], n, "{field}");
+        }
+        let c = response_json(get(&app, "/api/alerts/count", &cookie).await).await;
+        assert_eq!(c["total"], 2);
+        let c = response_json(get(&app, "/api/counts", &cookie).await).await;
+        assert_eq!(c["per_hour"][0]["files"], 7);
+        assert!(!c.to_string().contains("genf"), "{c}");
+
+        // One row of the other site: as if it did not exist.
+        let post = |path: String, body: serde_json::Value| {
+            let (app, cookie) = (app.clone(), cookie.clone());
+            async move {
+                send(
+                    &app,
+                    "POST",
+                    &path,
+                    (header::COOKIE.as_str(), &cookie),
+                    body,
+                )
+                .await
+            }
+        };
+        let r = post(format!("/api/alerts/{}/ack", genf.2[0]), json!({})).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let r = post(format!("/api/agents/{}/update", genf.0), json!({})).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let r = get(&app, &format!("/api/agents/{}/log", genf.0), &cookie).await;
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let r = post("/api/alerts/ack".into(), json!({ "ids": genf.2 })).await;
+        assert_eq!(response_json(r).await["acked"], 0);
+        let r = post(format!("/api/alerts/{}/ack", bern.2[0]), json!({})).await;
+        assert_eq!(r.status(), StatusCode::OK);
+        let r = post("/api/alerts/ack".into(), json!({ "all": true })).await;
+        assert_eq!(response_json(r).await["acked"], 1);
+        let open: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM alerts WHERE acknowledged_at IS NULL")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(open, 2, "the other site's are still open");
+    }
+
+    #[sqlx::test(migrations = "./migrations")]
+    async fn an_operator_does_the_daily_work_and_changes_no_protection(pool: sqlx::PgPool) {
+        let app = access_app(&pool).await;
+        let operator = session_of(&pool, "op", false).await;
+        let viewer = session_of(&pool, "viewer", false).await;
+        let broken = session_of(&pool, "broken", false).await;
+        let me = response_json(get(&app, "/api/me", &operator).await).await;
+        assert_eq!(
+            (&me["operator"], &me["scoped"]),
+            (&json!(true), &json!(false))
+        );
+        for path in [
+            "/api/agents",
+            "/api/rules",
+            "/api/grants",
+            "/api/sources",
+            "/api/quarantine",
+            "/api/assist",
+        ] {
+            assert_eq!(get(&app, path, &operator).await.status(), StatusCode::OK);
+            assert_eq!(
+                get(&app, path, &viewer).await.status(),
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+        }
+        for path in [
+            "/api/users",
+            "/api/settings",
+            "/api/tokens",
+            "/api/audit",
+            "/api/sso",
+            "/api/keys",
+        ] {
+            assert_eq!(
+                get(&app, path, &operator).await.status(),
+                StatusCode::FORBIDDEN,
+                "{path}"
+            );
+        }
+        let ack = |cookie: String| {
+            let app = app.clone();
+            async move {
+                send(
+                    &app,
+                    "POST",
+                    "/api/alerts/ack",
+                    (header::COOKIE.as_str(), &cookie),
+                    json!({ "all": true }),
+                )
+                .await
+                .status()
+            }
+        };
+        assert_eq!(ack(operator).await, StatusCode::OK);
+        assert_eq!(ack(viewer).await, StatusCode::FORBIDDEN);
+        assert_eq!(
+            get(&app, "/api/me", &broken).await.status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "no answer is no permission"
+        );
+    }
+
+    /// Back on a build without `Extension::access`, a limited account would
+    /// otherwise see everything.
+    #[sqlx::test(migrations = "./migrations")]
+    async fn without_scopes_a_scoped_account_stays_out(pool: sqlx::PgPool) {
+        let cookie = session_of(&pool, "op-bern", true).await;
+        let app = with_peer(router(test_app(pool.clone()), Router::new()));
+        assert_eq!(
+            get(&app, "/api/alerts", &cookie).await.status(),
+            StatusCode::FORBIDDEN
+        );
+        sqlx::query("UPDATE users SET pw_hash = $1")
+            .bind(auth::hash_password("korrekt-und-lang-genug").unwrap())
+            .execute(&pool)
+            .await
+            .unwrap();
+        let r = sign_in(&app, "op-bern", "korrekt-und-lang-genug").await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        assert!(r.headers().get(header::SET_COOKIE).is_none());
+    }
+
+    /// Every writing route checks `Admin`, a few named ones `Operator`. Reads
+    /// the sources under
     /// `src/api` at run time: a new module is thereby checked along with the
     /// rest by itself, instead of being forgotten in an `include_str!` list.
     #[test]
@@ -3641,6 +3965,14 @@ mod tests {
             "passkey_start",
             "passkey_finish",
             "delete_passkey",
+        ];
+        // The daily work, and nothing that weakens protection.
+        const OPERATORS: [&str; 5] = [
+            "ack_alert",
+            "ack_alerts",
+            "summary",
+            "explain",
+            "request_update",
         ];
         let routes = src
             .split("pub fn router")
@@ -3668,9 +4000,14 @@ mod tests {
                     .nth(1)
                     .unwrap_or_else(|| panic!("{handler} nicht gefunden"));
                 let sig = sig.split('{').next().unwrap();
+                let right = if OPERATORS.contains(&handler) {
+                    "Operator"
+                } else {
+                    "Admin"
+                };
                 assert!(
-                    sig.contains("Admin"),
-                    "schreibende Route {handler} ohne Admin-Prüfung"
+                    sig.contains(right),
+                    "schreibende Route {handler} ohne {right}-Prüfung"
                 );
                 seen += 1;
             }

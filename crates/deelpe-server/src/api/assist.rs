@@ -36,7 +36,7 @@ pub(super) struct AssistView {
     tokens_month: i64,
 }
 
-pub(super) async fn assist(State(st): State<Shared>, _u: Admin) -> R<AssistView> {
+pub(super) async fn assist(State(st): State<Shared>, _u: Operator) -> R<AssistView> {
     let cfg = assist::config(&st.pool).await?;
     let (tokens_today, tokens_month) = assist::tokens_used(&st.pool).await?;
     let (stored,): (i64,) = sqlx::query_as("SELECT count(*) FROM alert_insights")
@@ -59,7 +59,7 @@ pub(super) async fn assist(State(st): State<Shared>, _u: Admin) -> R<AssistView>
 /// not a 404: „there is no explanation" is an answer, not an error.
 pub(super) async fn insight(
     State(st): State<Shared>,
-    _u: Admin,
+    _u: Operator,
     Path(id): Path<i64>,
 ) -> R<Option<Insight>> {
     Ok(Json(assist::cached(&st.pool, id).await?))
@@ -72,7 +72,7 @@ pub(super) async fn insight(
 /// configuration; any wording of our own would be less precise.
 pub(super) async fn explain(
     State(st): State<Shared>,
-    Admin(user): Admin,
+    Operator(user): Operator,
     Path(id): Path<i64>,
 ) -> R<Insight> {
     let Some(cfg) = assist::config(&st.pool).await? else {

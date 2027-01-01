@@ -3,7 +3,7 @@
   import { onMount } from 'svelte';
   import { resource } from '../lib/resource.svelte';
   import { agentOutdated, api, ago, attention, bulkEligible, canFinishLearning, canProtect, canUpdate, certState, daysInReview, fmtBytes, fmtTime, fmtUtc, platformFor, protectionText, releasedUntil, selfReplacingPlatform, updateStuck } from '../lib/api';
-  import { notify, isAdmin } from '../lib/session.svelte';
+  import { notify, isAdmin, canOperate } from '../lib/session.svelte';
   import { createSort, sortRows, matches } from '../lib/sort.svelte';
   import type { Agent, Binary, LogRow, ReleaseView, Token, TokenCreated } from '../lib/types';
   import Modal from '../lib/Modal.svelte';
@@ -59,7 +59,7 @@
   const DEB_INSTALL = 'sudo apt install ./deelpe_*_amd64.deb\nsystemctl is-active deelpe';
 
   const res = resource(async () => {
-    const r = await Promise.all([api<Agent[]>('/api/agents'), api<Token[]>('/api/tokens'), api<Binary[]>('/api/binaries')]);
+    const r = await Promise.all([api<Agent[]>('/api/agents'), isAdmin() ? api<Token[]>('/api/tokens') : Promise.resolve<Token[]>([]), api<Binary[]>('/api/binaries')]);
     // The expanded log belongs to the same round: otherwise the row shows a
     // fresh list above a stale log.
     if (expanded) await loadLog();
@@ -277,13 +277,13 @@
   }
   /// What the release has on offer. Administrators only — a viewer cannot
   /// fetch anything anyway.
-  const releases = resource(() => api<ReleaseView>('/api/release'), { poll: 60000 });
+  const releases = resource(async () => (isAdmin() ? api<ReleaseView>('/api/release') : null), { poll: 60000 });
   const rel = $derived(releases.data);
   const loadRelease = releases.reload;
   let relBusy = $state('');
 
   /// Tamper protection: the switch for all, and the device being released.
-  const guarded = resource(() => api<{ enabled: boolean }>('/api/protection'));
+  const guarded = resource(async () => (isAdmin() ? api<{ enabled: boolean }>('/api/protection') : null));
   let releasing = $state<Agent | null>(null);
 
   async function checkRelease() {
@@ -455,7 +455,7 @@
 
 <nav class="tabs" aria-label="Agents sections">
   {#each [['devices', 'Devices'], ['updates', 'Updates'], ['protection', 'Protection'], ['enrollment', 'Enrollment']] as [id, name]}
-    {#if admin || (id !== 'updates' && id !== 'protection')}
+    {#if admin || id === 'devices'}
       <button type="button" class:on={tab === id} aria-current={tab === id ? 'page' : undefined} onclick={() => pickTab(id as Tab)}>{name}</button>
     {/if}
   {/each}
@@ -635,7 +635,7 @@
             <td class="mono">{agentAddr(a)}</td>
             <td class="nowrap">
               <button class="btn sm ghost" onclick={(e) => { e.stopPropagation(); showAlertsFor({ agent: a.id, name: a.name }); }} title="Show only alerts from this agent">Alerts</button>
-              {#if admin && !a.revoked_at && agentOutdated(a, binaries)}
+              {#if canOperate() && !a.revoked_at && agentOutdated(a, binaries)}
                 <button class="btn sm ghost" disabled={!!(a.update_requested || a.update_sent_at) && !updateStuck(a)} onclick={(e) => { e.stopPropagation(); updateAgent(a); }} title="Update this one device on its next report, without waiting for the plan.">{updateStuck(a) ? 'Try again' : a.update_requested || a.update_sent_at ? 'Update sent' : 'Update now'}</button>
               {/if}
             </td>

@@ -2,7 +2,7 @@
   import { api, fmtBytes, fmtTime, fmtUtc, tzName } from '../lib/api';
   import { ask } from '../lib/confirm.svelte';
   import { resource } from '../lib/resource.svelte';
-  import { notify } from '../lib/session.svelte';
+  import { notify, isAdmin } from '../lib/session.svelte';
   import Icon from '../lib/Icon.svelte';
   import PageHead from '../lib/PageHead.svelte';
   import { pick } from '../lib/pick';
@@ -32,7 +32,8 @@
   let picked = $state<Set<string>>(new Set());
   // For range selection with the shift key.
   let anchor: string | null = null;
-  const open = $derived(rows.filter(ready));
+  const admin = $derived(isAdmin());
+  const open = $derived(admin ? rows.filter(ready) : []);
   // Only what is on screen: a tick hidden by the search must not be deleted
   // along with the visible ones.
   const chosen = $derived(open.filter((r) => picked.has(key(r))));
@@ -91,7 +92,7 @@
     <button class="btn" onclick={inventory.reload}><Icon name="refresh" />Refresh</button>
   {/snippet}
 </PageHead>
-<p class="muted intro">Files stay on their agents. Offline agents pick up queued actions when they reconnect. See the <a href="/audit">audit log</a> for completed actions.</p>
+<p class="muted intro">Files stay on their agents. Offline agents pick up queued actions when they reconnect. {#if admin}See the <a href="/audit">audit log</a> for completed actions.{/if}</p>
 
 <div class="toolbar">
   <SearchBox bind:value={search} placeholder="Path, agent, owner or alert…" />
@@ -130,9 +131,9 @@
     <div class="tablewrap">
       <table>
         <thead><tr>
-          <th class="pick"><input type="checkbox" checked={allPicked} onchange={toggleAll} disabled={open.length === 0}
-            title="Select every copy listed" aria-label="Select every copy listed" /></th>
-          {#each ['Original path', 'Agent', 'Owner', 'Quarantined (' + tzName() + ')', 'Status', 'Actions'] as title}
+          {#if admin}<th class="pick"><input type="checkbox" checked={allPicked} onchange={toggleAll} disabled={open.length === 0}
+            title="Select every copy listed" aria-label="Select every copy listed" /></th>{/if}
+          {#each ['Original path', 'Agent', 'Owner', 'Quarantined (' + tzName() + ')', 'Status', ...(admin ? ['Actions'] : [])] as title}
             <th><span class="th">{title}</span></th>
           {/each}
         </tr></thead>
@@ -140,12 +141,12 @@
           {#each rows as r (key(r))}
             {@const m = r.metadata}
             <tr class:picked={ready(r) && picked.has(key(r))}>
-              <td class="pick">
+              {#if admin}<td class="pick">
                 {#if ready(r)}
                   <input type="checkbox" checked={picked.has(key(r))} onclick={(e) => toggle(r, e)}
                     aria-label="Select {m.original} on {r.agent}" title="Shift-click selects a range" />
                 {/if}
-              </td>
+              </td>{/if}
               <td class="path">
                 <bdi class="mono">{m.original}</bdi>
                 <div class="meta">
@@ -172,7 +173,7 @@
                   <span class="badge accent">Quarantined</span>
                 {/if}
               </td>
-              <td>
+              {#if admin}<td>
                 {#if r.revoked || !r.present}
                   <span class="muted">{r.revoked ? 'Agent revoked' : 'Entry unavailable'}</span>
                 {:else}
@@ -181,7 +182,7 @@
                     <button class="btn sm danger" disabled={busy || !!r.pending || !!inventory.error} onclick={() => request([r], 'delete')}>Permanently delete</button>
                   </div>
                 {/if}
-              </td>
+              </td>{/if}
             </tr>
           {/each}
         </tbody>

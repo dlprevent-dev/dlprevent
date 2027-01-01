@@ -25,26 +25,32 @@ pub(super) struct Overview {
 
 pub(super) async fn overview(State(st): State<Shared>, user: User) -> R<Overview> {
     let interval = db::setting_i64(&st.pool, "report_interval_secs", 30).await?;
-    let (agents,): (i64,) = sqlx::query_as("SELECT count(*) FROM agents WHERE revoked_at IS NULL")
+    let (agents,): (i64,) = sqlx::query_as("SELECT count(*) FROM agents WHERE revoked_at IS NULL AND ($1::uuid[] IS NULL OR id = ANY($1))")
+        .bind(&user.scope)
         .fetch_one(&st.pool)
         .await?;
-    let (agents_online,): (i64,) = sqlx::query_as("SELECT count(*) FROM agents WHERE revoked_at IS NULL AND last_seen > now() - ($1::bigint * interval '1 second')")
+    let (agents_online,): (i64,) = sqlx::query_as("SELECT count(*) FROM agents WHERE revoked_at IS NULL AND last_seen > now() - ($1::bigint * interval '1 second') AND ($2::uuid[] IS NULL OR id = ANY($2))")
         .bind(interval * 3)
+        .bind(&user.scope)
         .fetch_one(&st.pool)
         .await?;
-    let (sources,): (i64,) = sqlx::query_as("SELECT count(*) FROM sources")
-        .fetch_one(&st.pool)
-        .await?;
-    let (rules,): (i64,) = sqlx::query_as("SELECT count(*) FROM rules WHERE enabled")
+    let (sources,): (i64,) =
+        sqlx::query_as("SELECT count(*) FROM sources WHERE $1::uuid[] IS NULL OR id = ANY($1)")
+            .bind(&user.scope)
+            .fetch_one(&st.pool)
+            .await?;
+    let (rules,): (i64,) = sqlx::query_as("SELECT count(*) FROM rules WHERE enabled AND ($1::uuid[] IS NULL OR scope = 'all' OR COALESCE(agent_id, source_id) = ANY($1))")
+        .bind(&user.scope)
         .fetch_one(&st.pool)
         .await?;
     let (alerts_open, alerts_24h): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT count(*) FILTER (WHERE acknowledged_at IS NULL), count(*) FILTER (WHERE at > now() - interval '24 hours') FROM alerts WHERE {IS_ALERT}"
+        "SELECT count(*) FILTER (WHERE acknowledged_at IS NULL), count(*) FILTER (WHERE at > now() - interval '24 hours') FROM alerts WHERE {IS_ALERT} AND ($1::uuid[] IS NULL OR {ORIGIN} = ANY($1))"
     )))
+    .bind(&user.scope)
     .fetch_one(&st.pool).await?;
     let recent: Vec<AlertRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {ALERT_COLS} FROM alerts WHERE {IS_ALERT} ORDER BY COALESCE(last_at, at) DESC LIMIT 10"
-    ))).fetch_all(&st.pool).await?;
+        "SELECT {ALERT_COLS} FROM alerts WHERE {IS_ALERT} AND ($1::uuid[] IS NULL OR {ORIGIN} = ANY($1)) ORDER BY COALESCE(last_at, at) DESC LIMIT 10"
+    ))).bind(&user.scope).fetch_all(&st.pool).await?;
     Ok(Json(Overview {
         agents,
         agents_online,
@@ -67,6 +73,10 @@ pub(super) async fn overview(State(st): State<Shared>, user: User) -> R<Overview
 }
 
 // ---------- Alerts ----------
+
+/// Where an alert comes from: the agent or source `User::scope` speaks of.
+/// Exactly one of the two is set, and the pair is indexed this way.
+const ORIGIN: &str = "COALESCE(agent_id, source_id)";
 
 /// Dashboard alarms are forbidden destinations, limit overruns,
 /// deviations and tampering with an agent. Other verdicts stay stored as notices and can be retrieved
@@ -390,7 +400,7 @@ fn alert_where(b: &mut Binder, f: &AlertFilter) -> String {
 
 pub(super) async fn alerts(
     State(st): State<Shared>,
-    _u: User,
+    user: User,
     Query(q): Query<AlertQuery>,
 ) -> R<Vec<AlertRow>> {
     let order = order_by(q.sort.as_deref(), q.dir.as_deref(), ALERT_ORDER);
@@ -400,6 +410,8 @@ pub(super) async fn alerts(
     // SELECT.
     let cond = alert_where(list.binder(), &AlertFilter::from_query(&q));
     list.and(cond);
+    let seen = list.binder().scope(ORIGIN, user.scope.as_ref());
+    list.and(seen);
     let query = list.finish::<AlertRow>(
         ALERT_COLS,
         "alerts",
@@ -432,16 +444,17 @@ const COUNT_CAP: i64 = 10_000;
 /// and the button can never mean two different „all"s.
 pub(super) async fn alert_count(
     State(st): State<Shared>,
-    _u: User,
+    user: User,
     Query(q): Query<AlertQuery>,
 ) -> R<AlertCount> {
     let mut binder = Binder::new();
     let cond = alert_where(&mut binder, &AlertFilter::from_query(&q));
+    let seen = binder.scope(ORIGIN, user.scope.as_ref());
     // Counted through a window, so the scan stops at the cap instead of
     // walking the whole table. The bound is a constant of this module and
     // never a request value.
     let sql = format!(
-        "SELECT count(*) FROM (SELECT 1 FROM alerts WHERE {cond} LIMIT {}) t",
+        "SELECT count(*) FROM (SELECT 1 FROM alerts WHERE {cond} AND {seen} LIMIT {}) t",
         COUNT_CAP + 1
     );
     let total: i64 = binder
@@ -457,14 +470,15 @@ pub(super) async fn alert_count(
 
 pub(super) async fn ack_alert(
     State(st): State<Shared>,
-    Admin(user): Admin,
+    Operator(user): Operator,
     Path(id): Path<i64>,
 ) -> R<AlertRow> {
     let row: Option<AlertRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "UPDATE alerts SET acknowledged_at = now(), acknowledged_by = $2 WHERE id = $1 AND acknowledged_at IS NULL RETURNING {ALERT_COLS}"
+        "UPDATE alerts SET acknowledged_at = now(), acknowledged_by = $2 WHERE id = $1 AND acknowledged_at IS NULL AND ($3::uuid[] IS NULL OR {ORIGIN} = ANY($3)) RETURNING {ALERT_COLS}"
     )))
     .bind(id)
     .bind(user.id)
+    .bind(&user.scope)
     .fetch_optional(&st.pool)
     .await?;
     let row = row.ok_or_else(not_found)?;
@@ -513,15 +527,16 @@ const ACK_IDS_MAX: usize = 1000;
 
 pub(super) async fn ack_alerts(
     State(st): State<Shared>,
-    Admin(user): Admin,
+    Operator(user): Operator,
     Json(b): Json<AckBody>,
 ) -> R<Acked> {
     let acked = if b.all {
         // The same `WHERE` as the list, with the user behind it.
         let mut binder = Binder::new();
         let cond = alert_where(&mut binder, &AlertFilter::from_ack(&b));
+        let seen = binder.scope(ORIGIN, user.scope.as_ref());
         let by = binder.uuid(Some(user.id));
-        let sql = format!("UPDATE alerts SET acknowledged_at = now(), acknowledged_by = {by} WHERE acknowledged_at IS NULL AND {cond}");
+        let sql = format!("UPDATE alerts SET acknowledged_at = now(), acknowledged_by = {by} WHERE acknowledged_at IS NULL AND {cond} AND {seen}");
         binder
             .bind(sqlx::query(sqlx::AssertSqlSafe(sql)))
             .execute(&st.pool)
@@ -534,9 +549,10 @@ pub(super) async fn ack_alerts(
         if b.ids.len() > ACK_IDS_MAX {
             return Err(bad(format!("at most {ACK_IDS_MAX} alerts at once")));
         }
-        sqlx::query("UPDATE alerts SET acknowledged_at = now(), acknowledged_by = $2 WHERE acknowledged_at IS NULL AND id = ANY($1)")
+        sqlx::query(sqlx::AssertSqlSafe(format!("UPDATE alerts SET acknowledged_at = now(), acknowledged_by = $2 WHERE acknowledged_at IS NULL AND id = ANY($1) AND ($3::uuid[] IS NULL OR {ORIGIN} = ANY($3))")))
             .bind(&b.ids)
             .bind(user.id)
+            .bind(&user.scope)
             .execute(&st.pool)
             .await?
             .rows_affected()
@@ -647,20 +663,22 @@ pub(super) struct Counts {
 
 pub(super) async fn counts(
     State(st): State<Shared>,
-    _u: User,
+    user: User,
     Query(q): Query<CountQuery>,
 ) -> R<Counts> {
     let hours = q.hours.unwrap_or(24).clamp(1, 24 * 30);
     let per_hour: Vec<HourBucket> = sqlx::query_as(
-        "SELECT date_trunc('hour', bucket) AS hour, sum(files)::bigint AS files, sum(bytes)::bigint AS bytes FROM access_counts WHERE bucket > now() - ($1::bigint * interval '1 hour') GROUP BY 1 ORDER BY 1",
+        "SELECT date_trunc('hour', bucket) AS hour, sum(files)::bigint AS files, sum(bytes)::bigint AS bytes FROM access_counts WHERE bucket > now() - ($1::bigint * interval '1 hour') AND ($2::uuid[] IS NULL OR origin = ANY($2)) GROUP BY 1 ORDER BY 1",
     )
     .bind(hours)
+    .bind(&user.scope)
     .fetch_all(&st.pool)
     .await?;
     let top: Vec<TopUser> = sqlx::query_as(
-        "SELECT user_display, path, sum(files)::bigint AS files, sum(bytes)::bigint AS bytes FROM access_counts WHERE bucket > now() - ($1::bigint * interval '1 hour') GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 15",
+        "SELECT user_display, path, sum(files)::bigint AS files, sum(bytes)::bigint AS bytes FROM access_counts WHERE bucket > now() - ($1::bigint * interval '1 hour') AND ($2::uuid[] IS NULL OR origin = ANY($2)) GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 15",
     )
     .bind(hours)
+    .bind(&user.scope)
     .fetch_all(&st.pool)
     .await?;
     Ok(Json(Counts {

@@ -7,6 +7,14 @@ export const session = $state({ user: null as User | null, checked: false });
 export function isAdmin(): boolean {
   return session.user?.role === 'admin';
 }
+/** The daily work: closing alerts, investigating, starting updates. */
+export function canOperate(): boolean {
+  return isAdmin() || !!session.user?.operator;
+}
+/** Sees part of the fleet only; what looks across it stays closed. */
+export function isScoped(): boolean {
+  return !!session.user?.scoped;
+}
 export const toast = $state({ text: '', bad: false, until: 0 });
 
 export function notify(text: string, bad = false) {

@@ -79,6 +79,8 @@ pub struct Extension {
     pub protection_for: Option<protection::ProtectionFor>,
     /// Checks the password of whoever has no local account: a directory.
     pub password: Option<auth::PasswordCheck>,
+    /// Operators, and accounts that see only part of the fleet.
+    pub access: Option<auth::AccessOf>,
 }
 
 #[derive(Parser, Debug)]
@@ -183,6 +185,7 @@ pub async fn run(ext: Extension) -> Result<()> {
         state.protection_for = protection_for;
     }
     state.password_check = ext.password;
+    state.access = ext.access;
     let state = Arc::new(state);
 
     let syslog = tokio::spawn(syslog::run(state.clone(), args.syslog_addr, stop.clone()));
