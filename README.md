@@ -109,7 +109,8 @@ For larger organisations, an **[enterprise edition](#enterprise-edition)**
 adds four-eyes approval, legal hold, alert retention past ten years, a
 tamper-evident audit chain, SIEM and ticket connectors, compliance reports,
 agent updates that go to pilot devices first, tamper protection per device,
-and a watchlist that tells HR or management at once when someone who has given
+sign-in against Active Directory (LDAP), an operator role, accounts limited
+to some devices, and a watchlist that tells HR or management at once when someone who has given
 notice takes data along.
 
 **Language:** English throughout — app, dashboard, command line, protocol,
@@ -402,6 +403,8 @@ control and integration.
 | **Watchlist** | Someone has given notice: HR or management get a mail as soon as that person raises an alert or reads unusually much. Every entry needs a reason and ends by itself after 90 days at most. The mail names neither the person nor what happened. No additional data is collected, and there is no risk score. Whether you may watch someone is for your company to clarify first. |
 | **Pilot rollout** | A new agent program goes to the pilot devices first and is observed for as many hours as you set. If more devices fail than you allow, the rollout stops by itself. Everybody else follows by the plan. |
 | **Protection per device** | Tamper protection that is always on or always off for chosen devices, whatever the switch for all of them says. |
+| **Directory sign-in** | Signing in with the password from your on-premises Active Directory (LDAP), next to the single sign-on every edition has. Groups decide the role, and whoever leaves them is signed out within five minutes. |
+| **Operators and device groups** | An operator role between administrator and read only: closes alerts and investigates, but changes no rule. And accounts that see only the devices of their site. |
 
 **How it is licensed.** The enterprise server is a drop-in for the
 open-source image: same database, same ports, same agents. The license is a
@@ -431,12 +434,6 @@ customers reach support at support@dlprevent.ch.
   the supported distributions allow that is still to be tested.
 - **Cloud hosting on request.** A hosted central server per customer,
   operated by us. Ask via info@dlprevent.ch.
-- **Finer-grained access control.** Today an account is either administrator
-  or read only, for the whole server ([SERVER.md](docs/SERVER.md#roles)).
-  Planned: an operator role between the two, and a scope per agent or agent
-  group instead of all-or-nothing.
-- **LDAP** for signing in against on-premises Active Directory (enterprise
-  edition), next to the OpenID Connect single sign-on that every edition has.
 
 ## License
 
