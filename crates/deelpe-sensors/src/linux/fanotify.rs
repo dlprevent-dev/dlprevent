@@ -708,7 +708,9 @@ sysfs /sys sysfs ro,nosuid,nodev,noexec,relatime 0 0
     fn a_program_is_known_by_its_file_and_not_by_its_path() {
         let dir = std::env::temp_dir().join(format!("deelpe-exe-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("tool");
+        // Under its own name: on Ubuntu 26.04 it is one program for all of
+        // coreutils, and ends at once under a name it does not know.
+        let exe = dir.join("sleep");
         std::fs::copy("/bin/sleep", &exe).unwrap();
         let mut child = std::process::Command::new(&exe).arg("60").spawn().unwrap();
         let pid = child.id();
