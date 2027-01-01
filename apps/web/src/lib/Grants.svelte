@@ -85,7 +85,7 @@
         <select id="gr" bind:value={form.rule_id}>{#each strict as r}<option value={r.id}>{r.name} ({r.path})</option>{/each}</select></div>
       <div class="field"><label for="ga">Device</label>
         <select id="ga" bind:value={form.agent_id}>{#each devices as a}<option value={a.id}>{a.name}</option>{/each}</select>
-        <div class="hint">It needs an agent newer than 0.5.2. An older one keeps blocking.</div></div>
+        <div class="hint">It needs agent 0.5.3 or newer. An older one keeps blocking.</div></div>
       <div class="field"><label for="gp">File or subfolder</label>
         <input id="gp" class="mono" type="text" bind:value={form.path} placeholder="Offers/plan.pdf" />
         <div class="hint">Within the folder above. Empty means <strong>the whole folder</strong>.</div></div>
