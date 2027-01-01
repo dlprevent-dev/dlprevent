@@ -61,7 +61,9 @@ async fn refuse(st: &Shared, ip: IpAddr, name: &str, step: &str, msg: &str) -> A
 ///
 /// Not for an account from an identity provider (`external`): it signs in
 /// there only. Otherwise a password an administrator set, or a passkey,
-/// would skip the provider's MFA and outlive its offboarding.
+/// would skip the provider's MFA and outlive its offboarding. Nor for one a
+/// directory checks, in a build that cannot ask it: a passkey would outlive
+/// the offboarding there just the same.
 async fn open_session(
     st: &Shared,
     id: Uuid,
@@ -70,10 +72,21 @@ async fn open_session(
     ip: IpAddr,
     how: &str,
 ) -> Result<Response, ApiError> {
-    let external: bool = sqlx::query_scalar("SELECT external FROM users WHERE id = $1")
-        .bind(id)
-        .fetch_one(&st.pool)
-        .await?;
+    let (external, directory, scoped): (bool, bool, bool) =
+        sqlx::query_as("SELECT external, directory, scoped FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_one(&st.pool)
+            .await?;
+    if directory && st.password_check.is_none() {
+        return Err(refuse(
+            st,
+            ip,
+            &name,
+            how,
+            "this account signs in through a directory, which this server cannot ask",
+        )
+        .await);
+    }
     if external {
         return Err(refuse(
             st,
@@ -84,6 +97,7 @@ async fn open_session(
         )
         .await);
     }
+    let access = auth::access(st, id, &role, scoped).await?;
     st.login_ok(ip);
     let sid = auth::new_session(&st.pool, id).await?;
     let user = User {
@@ -92,6 +106,8 @@ async fn open_session(
         role,
         refreshed_cookie: None,
         second_factor_required: auth::second_factor_required(&st.pool, id).await?,
+        operator: access.operator,
+        scope: access.scope,
     };
     db::audit(
         &st.pool,
@@ -110,10 +126,58 @@ async fn open_session(
     Ok(resp)
 }
 
+/// An account as the sign-in needs it.
+#[derive(sqlx::FromRow)]
+struct LoginRow {
+    id: Uuid,
+    name: String,
+    role: String,
+    pw_hash: String,
+    disabled: bool,
+    directory: bool,
+    totp: bool,
+    passkey_demanded: bool,
+}
+
+async fn login_row(pool: &sqlx::PgPool, name: &str) -> sqlx::Result<Option<LoginRow>> {
+    sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT u.id, u.name, u.role, u.pw_hash, u.disabled, u.directory, u.totp_secret IS NOT NULL AS totp,
+           {} AND EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id) AS passkey_demanded
+         FROM users u WHERE u.name = $1",
+        auth::SECOND_FACTOR_DEMANDED
+    )))
+    .bind(name)
+    .fetch_optional(pool)
+    .await
+}
+
+/// The account a directory vouches for. Its name can differ from the typed
+/// one: the directory also knows people by another name, and renames them.
+async fn directory_row(
+    st: &Shared,
+    name: &str,
+    password: &str,
+) -> Result<Option<LoginRow>, ApiError> {
+    let Some(id) = auth::ask_directory(st, auth::Claimant::Name(name.into()), password).await
+    else {
+        return Ok(None);
+    };
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM users WHERE id = $1 AND directory")
+            .bind(id)
+            .fetch_optional(&st.pool)
+            .await?;
+    Ok(match name {
+        Some(name) => login_row(&st.pool, &name).await?,
+        None => None,
+    })
+}
+
 /// Answer: the account (the session stands) — or `{"totp": kennung}` when
-/// the code is still missing, or `{"passkey": true}` when the role demands a
-/// second factor and the account has passkeys only: then the password alone
-/// opens nothing, and the browser is meant to take the passkey route. The
+/// the code is still missing, or `{"passkey": true, "name"}` when the role
+/// demands a second factor and the account has passkeys only: then the
+/// password alone opens nothing, and the browser is meant to take the passkey
+/// route, under the account's name (a directory knows more than one). The
 /// token binds the second step to the verified password; it is worth nothing
 /// without the code and expires after five minutes.
 pub(super) async fn login(
@@ -123,42 +187,35 @@ pub(super) async fn login(
     Json(b): Json<Login>,
 ) -> Result<Response, ApiError> {
     let ip = caller(&st, peer, &headers)?;
-    #[allow(clippy::type_complexity)] // a sqlx row
-    let row: Option<(Uuid, String, String, String, bool, Option<Vec<u8>>, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT u.id, u.name, u.role, u.pw_hash, u.disabled, u.totp_secret, {} AND EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id) FROM users u WHERE u.name = $1",
-        auth::SECOND_FACTOR_DEMANDED
-    )))
-    .bind(b.name.trim())
-    .fetch_optional(&st.pool)
-    .await?;
-    let ok = match &row {
-        Some((_, _, _, hash, disabled, _, _)) => {
-            !disabled && auth::verify_password(&b.password, hash)
-        }
-        // Same running time whether the name exists or not.
+    let typed = b.name.trim();
+    let row = match login_row(&st.pool, typed).await? {
+        // A local account is never the directory's to answer for.
+        Some(r) if !r.directory => auth::verify_password(&b.password, &r.pw_hash).then_some(r),
+        Some(_) => directory_row(&st, typed, &b.password).await?,
         None => {
+            // Same running time whether the name exists or not. With a directory
+            // it is not: a local account's password is never sent there.
             let _ = auth::verify_password(&b.password, "$argon2id$v=19$m=19456,t=2,p=1$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
-            false
+            directory_row(&st, typed, &b.password).await?
         }
     };
-    if !ok {
+    let Some(row) = row.filter(|r| !r.disabled) else {
         return Err(refuse(&st, ip, &b.name, "password", "wrong user name or password").await);
-    }
-    let (id, name, role, _, _, totp, passkey_demanded) = row.unwrap();
+    };
     // The password was right and a second step follows, which counts on
     // its own. Not before `open_session`: that one can still refuse.
-    if totp.is_some() || passkey_demanded {
+    if row.totp || row.passkey_demanded {
         st.login_undo(ip);
     }
-    if totp.is_some() {
+    if row.totp {
         let token = auth::random_token();
-        st.pending_put(Pending::login_key(&token), Pending::Totp(id));
+        st.pending_put(Pending::login_key(&token), Pending::Totp(row.id));
         return Ok(Json(json!({ "totp": token })).into_response());
     }
-    if passkey_demanded {
-        return Ok(Json(json!({ "passkey": true })).into_response());
+    if row.passkey_demanded {
+        return Ok(Json(json!({ "passkey": true, "name": row.name })).into_response());
     }
-    open_session(&st, id, name, role, ip, "password").await
+    open_session(&st, row.id, row.name, row.role, ip, "password").await
 }
 
 #[derive(Deserialize)]

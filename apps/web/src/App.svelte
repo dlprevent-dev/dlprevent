@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, setDisplayTz } from './lib/api';
-  import { session, toast, isAdmin } from './lib/session.svelte';
+  import { session, toast, isAdmin, canOperate, isScoped } from './lib/session.svelte';
   import ConfirmDialog from './lib/ConfirmDialog.svelte';
   import { route, go } from './lib/router.svelte';
   import type { User, Overview as OverviewT } from './lib/types';
@@ -38,21 +38,24 @@
   }
 
   // Groups instead of one long list: first what you look at daily, then what
-  // you set up, last the plumbing. `admin` means: administrators only.
+  // you set up, last the plumbing. The fourth field says who: `false` for
+  // everybody, `true` for administrators, `operator` for the daily work, and
+  // `fleet` for what of it looks across the whole fleet.
   const groups = [
-    { title: 'Monitoring', items: [['/', 'Overview', 'overview', false], ['/alerts', 'Alerts', 'alert', false], ['/quarantine', 'Quarantine', 'quarantine', true]] },
-    { title: 'Setup', items: [['/rules', 'Rules', 'rules', true], ['/content', 'Content rules', 'search', true], ['/guard', 'Guard', 'shield', true], ['/agents', 'Agents', 'agents', true], ['/sources', 'Sources', 'sources', true]] },
+    { title: 'Monitoring', items: [['/', 'Overview', 'overview', false], ['/alerts', 'Alerts', 'alert', false], ['/quarantine', 'Quarantine', 'quarantine', 'operator']] },
+    { title: 'Setup', items: [['/rules', 'Rules', 'rules', 'fleet'], ['/content', 'Content rules', 'search', true], ['/guard', 'Guard', 'shield', true], ['/agents', 'Agents', 'agents', 'operator'], ['/sources', 'Sources', 'sources', 'operator']] },
     { title: 'System', items: [['/users', 'Users', 'users', true], ['/settings', 'Settings', 'settings', true], ['/sso', 'Single sign-on', 'lock', true], ['/audit', 'Audit log', 'audit', true], ['/account', 'Account', 'key', false]] },
     ...(extraPages.length ? [{ title: 'Enterprise', items: extraPages.map((p) => [p.path, p.label, p.icon, p.admin] as const) }] : []),
   ] as const;
   const extra = $derived(extraPages.find((p) => p.path === route.path));
 
   const admin = $derived(isAdmin());
+  const may = (who: boolean | string) => admin || !who || (who === 'operator' && canOperate()) || (who === 'fleet' && canOperate() && !isScoped());
   /// The role demands a second factor, the account has none: the server only
   /// lets the account page through any more, so the UI shows nothing but
   /// that one either.
   const mustEnrol = $derived(!!session.user?.second_factor_required);
-  const adminPage = $derived(groups.some((g) => g.items.some(([p, , , onlyAdmin]) => p === route.path && onlyAdmin)));
+  const closedPage = $derived(groups.some((g) => g.items.some(([p, , , who]) => p === route.path && !may(who))));
   const initials = $derived((session.user?.name ?? '?').trim().slice(0, 2).toUpperCase());
 
   async function logout() {
@@ -73,7 +76,7 @@
       <Brand />
       <nav class="nav">
         {#each groups as g}
-          {@const items = g.items.filter(([p, , , onlyAdmin]) => (admin || !onlyAdmin) && (!mustEnrol || p === '/account'))}
+          {@const items = g.items.filter(([p, , , who]) => may(who) && (!mustEnrol || p === '/account'))}
           {#if items.length}
             <div class="group">
               <h3>{g.title}</h3>
@@ -93,7 +96,7 @@
           <span class="avatar">{initials}</span>
           <span class="who">
             <strong title={session.user.name}>{session.user.name}</strong>
-            <span>{admin ? 'Administrator' : 'Read only'}</span>
+            <span>{admin ? 'Administrator' : canOperate() ? 'Operator' : 'Read only'}{isScoped() ? ', part of the fleet' : ''}</span>
           </span>
           <button class="iconbtn" onclick={logout} title="Sign out" aria-label="Sign out"><Icon name="logout" /></button>
         </div>
@@ -102,8 +105,8 @@
     <main class="main">
       {#if Banner && admin && !mustEnrol}<Banner />{/if}
       {#if mustEnrol || route.path === '/account'}<Account />
-      {:else if adminPage && !admin}
-        <div class="card pad empty"><Icon name="lock" size={22} /><b>Administrators only</b><span>Your account can view monitoring, not administration.</span></div>
+      {:else if closedPage}
+        <div class="card pad empty"><Icon name="lock" size={22} /><b>Not for this account</b><span>An administrator decides what your account may open.</span></div>
       {:else if route.path === '/'}<Overview />
       {:else if route.path === '/alerts'}<Alerts onchange={refreshBadge} />
       {:else if route.path === '/quarantine'}<Quarantine />

@@ -140,7 +140,7 @@ impl RuleBody {
     }
 }
 
-pub(super) async fn rules(State(st): State<Shared>, _u: Admin) -> R<Vec<RuleRow>> {
+pub(super) async fn rules(State(st): State<Shared>, _u: Operator) -> R<Vec<RuleRow>> {
     let mut rules = db::all_rules(&st.pool).await?;
     // Without an endpoint there is nobody the rule could miss.
     let endpoints: bool = sqlx::query_scalar(

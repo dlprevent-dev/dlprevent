@@ -1,5 +1,6 @@
 //! Sign-in: Argon2 hashes, session cookie, roles. Extractors for handlers:
-//! [`User`] (signed in) and [`Admin`] (role admin).
+//! [`User`] (signed in), [`Operator`] (may do the daily work) and [`Admin`]
+//! (role admin).
 
 use crate::state::Shared;
 use anyhow::{anyhow, Result};
@@ -13,6 +14,8 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, KeyInit, Mac};
 use serde::Serialize;
+use std::future::Future;
+use std::pin::Pin;
 use uuid::Uuid;
 use webauthn_rs::prelude::{Url, Webauthn, WebauthnBuilder};
 
@@ -183,6 +186,84 @@ pub struct User {
     /// (extractor below). After that the user interface shows nothing but
     /// the account page.
     pub second_factor_required: bool,
+    /// Does the daily work without being an administrator: closes alerts,
+    /// investigates, starts updates ([`Operator`]).
+    pub operator: bool,
+    /// The agents and sources this account is limited to; `None`: all of
+    /// them. Whoever reads data for a [`User`] filters by it, and a route
+    /// that does not is not in [`SCOPED_ROUTES`].
+    #[serde(rename = "scoped", serialize_with = "is_some")]
+    pub scope: Option<Vec<Uuid>>,
+}
+
+fn is_some<S: serde::Serializer>(v: &Option<Vec<Uuid>>, s: S) -> Result<S::Ok, S::Error> {
+    s.serialize_bool(v.is_some())
+}
+
+/// What an account may do beyond reading, and how much of the fleet it sees.
+#[derive(Clone, Debug, Default)]
+pub struct Access {
+    pub operator: bool,
+    pub scope: Option<Vec<Uuid>>,
+}
+
+/// Asked on every request of an account that is no administrator
+/// (`Extension::access`). An error refuses the request.
+pub type AccessOf = fn(Shared, Uuid) -> Pin<Box<dyn Future<Output = Result<Access>> + Send>>;
+
+/// Administrators do everything, everywhere. `scoped` is the account's own
+/// mark: a build that cannot say what it may see shows it nothing.
+pub async fn access(st: &Shared, id: Uuid, role: &str, scoped: bool) -> Result<Access, ApiError> {
+    if role == "admin" {
+        return Ok(Access::default());
+    }
+    match st.access {
+        Some(ask) => Ok(ask(st.clone(), id).await?),
+        None if scoped => Err(ApiError(
+            StatusCode::FORBIDDEN,
+            "this account is limited to part of the fleet, which this server cannot do".into(),
+        )),
+        None => Ok(Access::default()),
+    }
+}
+
+/// How far an account with a scope reaches: its own account, and the views
+/// that filter by it. An explicit list, as with [`API_KEY_PATHS`]: a route
+/// nobody thought about stays closed. `{}` stands for one segment.
+pub(crate) const SCOPED_ROUTES: &[(&str, &str)] = &[
+    ("GET", "/api/me"),
+    ("GET", "/api/account"),
+    ("POST", "/api/account/totp"),
+    ("DELETE", "/api/account/totp"),
+    ("POST", "/api/account/totp/enable"),
+    ("POST", "/api/account/passkeys"),
+    ("POST", "/api/account/passkeys/finish"),
+    ("DELETE", "/api/account/passkeys/{}"),
+    ("POST", "/api/users/{}/password"),
+    ("GET", "/api/overview"),
+    ("GET", "/api/counts"),
+    ("GET", "/api/alerts"),
+    ("GET", "/api/alerts/count"),
+    ("POST", "/api/alerts/ack"),
+    ("POST", "/api/alerts/{}/ack"),
+    ("GET", "/api/agents"),
+    ("GET", "/api/agents/{}/log"),
+    ("POST", "/api/agents/{}/update"),
+    ("GET", "/api/sources"),
+    ("GET", "/api/quarantine"),
+    // Which agent programs the server has; nothing about a device.
+    ("GET", "/api/binaries"),
+];
+
+pub(crate) fn open_to_scoped(method: &str, path: &str) -> bool {
+    SCOPED_ROUTES.iter().any(|(m, pattern)| {
+        *m == method
+            && pattern.split('/').count() == path.split('/').count()
+            && pattern
+                .split('/')
+                .zip(path.split('/'))
+                .all(|(p, s)| p == s || (p == "{}" && !s.is_empty()))
+    })
 }
 
 /// SQL expressions, valid with `users u` in the FROM. What "has a second
@@ -228,19 +309,61 @@ pub async fn new_session(pool: &sqlx::PgPool, id: Uuid) -> sqlx::Result<String> 
     Ok(sid)
 }
 
+/// Who a directory is asked about.
+pub enum Claimant {
+    /// The name typed at sign-in.
+    Name(String),
+    /// A signed-in account that types its password once more.
+    Account(Uuid),
+}
+
+/// Checks a password against a directory (`Extension::password`): the account
+/// it belongs to, marked `directory`, or `None` for an unknown name, a wrong
+/// password and everyone who may not sign in. An error refuses, too.
+pub type PasswordCheck =
+    fn(Shared, Claimant, String) -> Pin<Box<dyn Future<Output = Result<Option<Uuid>>> + Send>>;
+
+/// How long a directory may take to answer.
+const DIRECTORY_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(test) { 1 } else { 10 });
+
+/// Asks the directory. Why it refused stands in the log only: the answer to
+/// whoever signs in does not tell an unknown name from a wrong password.
+pub async fn ask_directory(st: &Shared, who: Claimant, password: &str) -> Option<Uuid> {
+    let check = st.password_check?;
+    let asked = check(st.clone(), who, password.to_string());
+    match tokio::time::timeout(DIRECTORY_TIMEOUT, asked).await {
+        Ok(Ok(account)) => account,
+        Ok(Err(e)) => {
+            tracing::warn!("directory sign-in: {e:#}");
+            None
+        }
+        Err(_) => {
+            tracing::warn!("directory sign-in: no answer in time");
+            None
+        }
+    }
+}
+
 /// One's own password once more — above all for what would let a foreign
 /// session into the account for good (new password, new passkey).
 pub async fn verify_current_password(
-    pool: &sqlx::PgPool,
+    st: &Shared,
     id: Uuid,
     password: &str,
 ) -> Result<(), ApiError> {
-    let hash: Option<(String,)> = sqlx::query_as("SELECT pw_hash FROM users WHERE id = $1")
-        .bind(id)
-        .fetch_optional(pool)
-        .await?;
-    let (hash,) = hash.ok_or_else(not_found)?;
-    if !verify_password(password, &hash) {
+    let row: Option<(String, bool)> =
+        sqlx::query_as("SELECT pw_hash, directory FROM users WHERE id = $1")
+            .bind(id)
+            .fetch_optional(&st.pool)
+            .await?;
+    let (hash, directory) = row.ok_or_else(not_found)?;
+    let ok = if directory {
+        ask_directory(st, Claimant::Account(id), password).await == Some(id)
+    } else {
+        verify_password(password, &hash)
+    };
+    if !ok {
         return Err(ApiError(
             StatusCode::FORBIDDEN,
             "current password is wrong".into(),
@@ -262,9 +385,17 @@ impl User {
     pub fn is_admin(&self) -> bool {
         self.role == "admin"
     }
+
+    /// Is this agent or source one the account may see?
+    pub fn sees(&self, device: Uuid) -> bool {
+        self.scope.as_ref().is_none_or(|s| s.contains(&device))
+    }
 }
 
 pub struct Admin(pub User);
+
+/// The daily work: administrators, and whoever `Extension::access` names.
+pub struct Operator(pub User);
 
 pub struct ApiError(pub StatusCode, pub String);
 
@@ -369,6 +500,8 @@ async fn user_from_api_key(state: &Shared, token: &str) -> Result<Option<User>, 
         role: API_KEY_ROLE.into(),
         refreshed_cookie: None,
         second_factor_required: false,
+        operator: false,
+        scope: None,
     }))
 }
 
@@ -400,21 +533,33 @@ impl FromRequestParts<Shared> for User {
         // Only the hash is in the database: whoever reads it cannot take
         // over a session with it.
         let hashed = sha256_hex(&sid);
-        let row: Option<(Uuid, String, String, bool, DateTime<Utc>, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT u.id, u.name, u.role, u.disabled, s.expires_at, {} FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $1",
+        #[allow(clippy::type_complexity)] // a sqlx row
+        let row: Option<(Uuid, String, String, bool, DateTime<Utc>, bool, bool)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+            "SELECT u.id, u.name, u.role, u.disabled OR (u.directory AND NOT $2), s.expires_at, {}, u.scoped FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id = $1",
             second_factor_missing_sql()
         )))
         .bind(&hashed)
+        // Nobody would notice any more that the directory dropped the account.
+        .bind(state.password_check.is_some())
         .fetch_optional(&state.pool)
         .await?;
         match row {
-            Some((id, name, role, disabled, exp, second_factor_required))
+            Some((id, name, role, disabled, exp, second_factor_required, scoped))
                 if !disabled && exp > now =>
             {
                 if second_factor_required && !open_without_second_factor(parts.uri.path(), id) {
                     return Err(ApiError(
                         StatusCode::FORBIDDEN,
                         "set up a second factor first (Account)".into(),
+                    ));
+                }
+                let access = access(state, id, &role, scoped).await?;
+                if access.scope.is_some()
+                    && !open_to_scoped(parts.method.as_str(), parts.uri.path())
+                {
+                    return Err(ApiError(
+                        StatusCode::FORBIDDEN,
+                        "this account is limited to part of the fleet".into(),
                     ));
                 }
                 // Extend, but do not write on every request.
@@ -433,6 +578,8 @@ impl FromRequestParts<Shared> for User {
                     role,
                     refreshed_cookie,
                     second_factor_required,
+                    operator: access.operator,
+                    scope: access.scope,
                 })
             }
             _ => Err(ApiError(StatusCode::UNAUTHORIZED, "session expired".into())),
@@ -454,6 +601,21 @@ impl FromRequestParts<Shared> for Admin {
                 StatusCode::FORBIDDEN,
                 "administrators only".into(),
             ))
+        }
+    }
+}
+
+impl FromRequestParts<Shared> for Operator {
+    type Rejection = ApiError;
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Shared,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        let u = User::from_request_parts(parts, state).await?;
+        if u.is_admin() || u.operator {
+            Ok(Operator(u))
+        } else {
+            Err(ApiError(StatusCode::FORBIDDEN, "operators only".into()))
         }
     }
 }
@@ -510,7 +672,9 @@ mod tests {
             name: "api:x".into(),
             role: API_KEY_ROLE.into(),
             refreshed_cookie: None,
-            second_factor_required: false
+            second_factor_required: false,
+            operator: false,
+            scope: None,
         }
         .is_admin());
     }

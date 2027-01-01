@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { api, fmtBytes, fmtTime, fmtUtc, interventionOf, repClass, tzName, verdictClass, verdictLabel, VERDICTS, isAlarm } from '../lib/api';
-  import { notify, isAdmin } from '../lib/session.svelte';
+  import { notify, isAdmin, canOperate, isScoped } from '../lib/session.svelte';
   import { createSort } from '../lib/sort.svelte';
   import { chainOf, guardOf, viaOf } from '../lib/chain';
   import { contentOf, findingLabel, UNSCANNABLE } from '../lib/content';
   import { deepLinkAlert, originOf, takeAlertOrigin, type AlertOrigin } from '../lib/router.svelte';
-  import type { Alert, Insight, Reputation, ReputationView, Settings } from '../lib/types';
+  import type { Alert, AssistView, Insight, Reputation, ReputationView, Settings } from '../lib/types';
   import Icon from '../lib/Icon.svelte';
   import Investigation from '../lib/Investigation.svelte';
   import GuardReport from '../lib/GuardReport.svelte';
@@ -69,6 +69,9 @@
   let learnPush = $state(false);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const admin = $derived(isAdmin());
+  const operator = $derived(canOperate());
+  /// Investigation and assistant look across the fleet.
+  const fleet = $derived(operator && !isScoped());
   // Sorting happens in the database: the table has more rows than the page
   // holds.
   const sort = createSort('id', { asc: false, descFirst: true, onchange: () => load() });
@@ -148,7 +151,7 @@
   }
   async function loadReps() {
     const ips = [...new Set(rows.map((a) => ipOf(a.remote)).filter((x): x is string => !!x))];
-    if (!ips.length) return;
+    if (!ips.length || isScoped()) return;
     try {
       const r = await api<ReputationView>('/api/reputation?ips=' + encodeURIComponent(ips.join(',')));
       repActive = r.active;
@@ -193,7 +196,7 @@
     // Administrators only: the dossier carries lines from the agent log, and
     // the central server gives that to nobody else either
     // (`/api/agents/{id}/log`).
-    if (admin && expanded !== null && insights[expanded] === undefined) loadInsight(expanded);
+    if (fleet && expanded !== null && insights[expanded] === undefined) loadInsight(expanded);
   }
 
   /** Asks the model. With a local model and no graphics card this takes a
@@ -324,6 +327,7 @@
     // The silencing button hangs on a switch in the settings; without it the
     // server hands out no instructions.
     if (admin) api<Settings>('/api/settings').then((x) => { learnPush = x.learn_push_enabled; assistOn = x.assist_enabled; }).catch(() => {});
+    else if (fleet) api<AssistView>('/api/assist').then((x) => { assistOn = x.active; }).catch(() => {});
     // Refresh only while nobody is searching or paging right now.
     const t = setInterval(() => { if (!q && rows.length <= PAGE) load(); }, 20000);
     return () => { clearInterval(t); clearTimeout(timer); };
@@ -410,17 +414,17 @@
   {/if}
   {#if filtered}<button class="btn ghost sm" onclick={reset}><Icon name="x" size={14} /> Clear filters</button>{/if}
   <span class="spacer"></span>
-  {#if admin}
+  {#if fleet}
     <button class="btn ghost sm" class:on={investigating} onclick={() => (investigating = !investigating)}
       title="Findings over every alert and notice matching this filter, open and done: where data went, to whom, how much against the usual. Computed by the database; the AI summary is a separate click.">
       <Icon name="search" size={14} /> Investigate
     </button>
   {/if}
-  {#if admin && picked.size > 0}
+  {#if operator && picked.size > 0}
     <span class="badge accent">{picked.size} selected</span>
     <button class="btn sm" onclick={ackPicked} disabled={busy}><Icon name="check" size={14} /> Mark done</button>
     <button class="btn ghost sm" onclick={() => (picked = new Set())}>Clear selection</button>
-  {:else if admin && status === 'open' && only === null && rows.length > 0}
+  {:else if operator && status === 'open' && only === null && rows.length > 0}
     <button class="btn ghost sm" onclick={ackAll} disabled={busy} title="Closes every open entry in this category matching the current filter, not just the loaded page">
       <Icon name="check" size={14} /> Close all {filtered ? 'matching' : 'open'}
     </button>
@@ -452,7 +456,7 @@
   <div class="tablewrap">
     <table>
       <thead><tr>
-        {#if admin}
+        {#if operator}
           <th class="pick"><input type="checkbox" checked={allPicked} onchange={toggleAll} disabled={openRows.length === 0}
             title="Select every open alert on this page" aria-label="Select every open alert on this page" /></th>
         {/if}
@@ -468,7 +472,7 @@
           {@const g = guardOf(a)}
           {@const iv = g?.refused ? { label: 'refused by guard', tone: 'ok' } : interventionOf(a)}
           <tr class="click" class:open={expanded === a.id} class:picked={picked.has(a.id)} onclick={() => expand(a.id)}>
-            {#if admin}
+            {#if operator}
               <!-- A click on the checkbox does not expand the row. -->
               <td class="pick" onclick={(e) => e.stopPropagation()}>
                 {#if !a.acknowledged_at}
@@ -502,7 +506,7 @@
               {/if}
             </td>
             <td class="nowrap">
-              {#if !a.acknowledged_at && admin}<button class="btn sm" onclick={(e) => ack(a, e)}>Mark done</button>{/if}
+              {#if !a.acknowledged_at && operator}<button class="btn sm" onclick={(e) => ack(a, e)}>Mark done</button>{/if}
               {#if admin && learnPush && a.kind === 'endpoint' && a.agent_id}
                 <button class="btn ghost sm" onclick={(e) => learn(a, 'remember', e)}
                   title="Tell the agent this process and destination are known: silent from now on, and every open alert for the pair is closed">Remember</button>
@@ -511,7 +515,7 @@
           </tr>
           {#if expanded === a.id}
             {@const chain = chainOf(a)}
-            <tr class="sub"><td colspan={admin ? 12 : 11}>
+            <tr class="sub"><td colspan={operator ? 12 : 11}>
               <div class="kv" style="margin-bottom:10px">
                 {#if g}
                   <span class="k">Finding</span><span><b>{g.what}</b>{#if a.reason}<div class="cell-2">{a.reason}</div>{/if}</span>
@@ -573,7 +577,7 @@
                     <b>Assistant</b>
                     <span class="muted small">gathers the rule, the destination's reputation, this user's week and the agent log — then summarises. It decides nothing.</span>
                     <span class="spacer"></span>
-                    {#if admin && assistOn}
+                    {#if fleet && assistOn}
                       <button class="btn ghost sm" onclick={(e) => explain(a, e)} disabled={explaining !== null}>
                         {explaining === a.id ? 'Thinking…' : ins ? 'Explain again' : 'Explain this alert'}
                       </button>

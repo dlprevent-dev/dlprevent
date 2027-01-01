@@ -38,6 +38,13 @@ Read-only may not close warnings and may not send learning instructions.
 Signing in, signing out, changing one's own password and setting up one's
 own second factor stay possible.
 
+The [enterprise edition](../README.md#enterprise-edition) adds an **operator**
+between the two and accounts that see only some devices. In the database both
+are read-only accounts: without the enterprise server an operator only reads,
+and an account limited to some devices cannot sign in, because this server
+could not keep the rest from it. The same goes for accounts whose password a
+directory (LDAP) checks.
+
 ### Second factor
 
 Every account can add a second factor under **Account**, both roles alike:

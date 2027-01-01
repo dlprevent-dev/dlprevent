@@ -121,6 +121,10 @@ pub struct AppState {
     /// Asked per device instead of the switch alone, see
     /// `Extension::protection_for`.
     pub protection_for: crate::protection::ProtectionFor,
+    /// Asked for accounts a directory checks, see `Extension::password`.
+    pub password_check: Option<crate::auth::PasswordCheck>,
+    /// What an account may do and see, see `Extension::access`.
+    pub access: Option<crate::auth::AccessOf>,
 }
 
 /// Ten years of alerts. A build that keeps a company's record for longer
@@ -156,6 +160,8 @@ impl AppState {
             alert_retain_max_days: || ALERT_RETAIN_MAX_DAYS,
             update_gate: |_, _| crate::rollout::Gate::Follow,
             protection_for: |_, all| all,
+            password_check: None,
+            access: None,
         }
     }
 

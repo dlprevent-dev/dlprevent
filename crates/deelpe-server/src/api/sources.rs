@@ -2,11 +2,15 @@
 
 use super::*;
 
-pub(super) async fn sources(State(st): State<Shared>, _u: Admin) -> R<Vec<SourceRow>> {
+pub(super) async fn sources(
+    State(st): State<Shared>,
+    Operator(user): Operator,
+) -> R<Vec<SourceRow>> {
     Ok(Json(
         sqlx::query_as(sqlx::AssertSqlSafe(format!(
-            "SELECT {SOURCE_COLS} FROM sources ORDER BY name"
+            "SELECT {SOURCE_COLS} FROM sources WHERE $1::uuid[] IS NULL OR id = ANY($1) ORDER BY name"
         )))
+        .bind(&user.scope)
         .fetch_all(&st.pool)
         .await?,
     ))
@@ -103,6 +107,8 @@ mod tests {
                 role: "admin".into(),
                 refreshed_cookie: None,
                 second_factor_required: false,
+                operator: false,
+                scope: None,
             })
         };
         let put = |confirmed: Option<bool>| {

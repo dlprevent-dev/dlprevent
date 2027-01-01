@@ -148,7 +148,7 @@ pub(super) async fn passkey_start(
     headers: HeaderMap,
     Json(b): Json<PasskeyStart>,
 ) -> Result<Response, ApiError> {
-    auth::verify_current_password(&st.pool, user.id, &b.password).await?;
+    auth::verify_current_password(&st, user.id, &b.password).await?;
     let wa = auth::webauthn(&st, &headers)?;
     let exclude = passkeys_of(&st.pool, user.id)
         .await?

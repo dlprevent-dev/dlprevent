@@ -38,12 +38,16 @@ pub(super) async fn groups(
     ))
 }
 
-pub(super) async fn agents(State(st): State<Shared>, _u: Admin) -> R<Vec<AgentView>> {
+pub(super) async fn agents(
+    State(st): State<Shared>,
+    Operator(user): Operator,
+) -> R<Vec<AgentView>> {
     let all_protected = db::setting_bool(&st.pool, crate::protection::SETTING, false).await?;
     let interval = db::setting_i64(&st.pool, "report_interval_secs", 30).await?;
     let rows: Vec<AgentRow> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
-        "SELECT {AGENT_COLS} FROM agents ORDER BY revoked_at NULLS FIRST, name"
+        "SELECT {AGENT_COLS} FROM agents WHERE $1::uuid[] IS NULL OR id = ANY($1) ORDER BY revoked_at NULLS FIRST, name"
     )))
+    .bind(&user.scope)
     .fetch_all(&st.pool)
     .await?;
     let now = Utc::now();
@@ -90,10 +94,13 @@ pub(super) struct LogQuery {
 /// through again.
 pub(super) async fn agent_log(
     State(st): State<Shared>,
-    _u: Admin,
+    Operator(user): Operator,
     Path(id): Path<Uuid>,
     Query(q): Query<LogQuery>,
 ) -> R<Vec<db::LogRow>> {
+    if !user.sees(id) {
+        return Err(not_found());
+    }
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
     Ok(Json(
         db::agent_log(&st.pool, id, q.level.as_deref(), q.q.as_deref(), limit).await?,
@@ -133,9 +140,12 @@ pub(super) async fn revoke_agent(
 /// soon as the agent runs the program that was waiting for it.
 pub(super) async fn request_update(
     State(st): State<Shared>,
-    Admin(user): Admin,
+    Operator(user): Operator,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
+    if !user.sees(id) {
+        return Err(not_found());
+    }
     #[allow(clippy::type_complexity)] // a sqlx row
     let row: Option<(String, String, Option<DateTime<Utc>>, Option<String>)> =
         sqlx::query_as("SELECT name, kind, revoked_at, status->>'arch' FROM agents WHERE id = $1")
