@@ -357,7 +357,7 @@ host names count only at the browser connector.
   [content rules](CONTENT.md) and the Linux open guard still apply.
 - Changing the folder of the rule suspends its permissions. Deleting the rule
   deletes them.
-- Needs an agent newer than 0.5.2. An older one ignores the permission and
+- Needs agent 0.5.3 or newer. An older one ignores the permission and
   keeps blocking.
 
 **Enforce** enables the network cage (Windows workstations, Linux, and Macs
