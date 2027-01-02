@@ -309,7 +309,7 @@ sudo apt install ./deelpe-server_<new>.deb && sudo systemctl restart deelpe-serv
 **Prebuilt Docker image.** Use the Compose file that supports
 `DEELPE_SERVER_IMAGE`. Set it in `.env` to
 `ghcr.io/dlprevent-dev/dlprevent:latest` or pin a published tag such as
-`ghcr.io/dlprevent-dev/dlprevent:v0.5.3`. Change a pinned tag for each
+`ghcr.io/dlprevent-dev/dlprevent:v0.5.4`. Change a pinned tag for each
 upgrade. Private packages require a registry login with read access.
 
 ```bash
@@ -1485,6 +1485,8 @@ it included. Locally (`"ssh"` for all programs):
 
 - To refuse SFTP only and leave other programs alone, name the fragments
   `sftp-server` and `internal-sftp`.
+- To let another client in for a while only, give a
+  [temporary permission](SERVER.md#temporary-permissions) (agent 0.5.4).
 - An exception lifts the refusal of its own rule. Another guard over the same
   folder still refuses.
 - A program belongs to the session as long as it descends from it. One that

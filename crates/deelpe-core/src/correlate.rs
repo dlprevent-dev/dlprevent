@@ -4941,7 +4941,7 @@ mod tests {
             guarded: vec![crate::config::Guard {
                 path: "/root/.ssh".into(),
                 processes: vec!["hermes".into()],
-                exceptions: vec![],
+                ..Default::default()
             }],
             ..cfg()
         });

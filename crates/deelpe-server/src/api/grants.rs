@@ -1,5 +1,6 @@
 //! Temporary permissions: for a while, one device may send a file or a
-//! folder out of a strict folder to named destinations.
+//! folder out of a strict folder to named destinations, and SFTP clients
+//! there get through the Linux open guard.
 
 use super::*;
 use crate::db::GrantRow;
@@ -92,7 +93,20 @@ pub(super) async fn create(
         .find(|r| r.id == b.rule_id)
         .ok_or_else(|| bad("this rule is off or does not apply to this device"))?;
     if !rule.strict {
-        return Err(bad("only a strict folder needs a permission"));
+        if rule.linux_guard.is_none() || kind != "linux" {
+            return Err(bad(
+                "only a strict folder or the Linux open guard needs a permission",
+            ));
+        }
+        // The guard knows the client by its address and nothing else.
+        if let Some(d) = destinations
+            .iter()
+            .find(|d| !matches!(deelpe_core::allow::as_net(d), Some((_, _, None))))
+        {
+            return Err(bad(format!(
+                "'{d}' is not an IP or a network; the open guard knows no names and no ports"
+            )));
+        }
     }
     let servers = db::file_servers(&st.pool).await?;
     let mut folders: Vec<String> = crate::agent::endpoint_rules(rule, &servers)

@@ -158,7 +158,7 @@ pub fn guarded() -> Vec<Guard> {
 /// its ancestors; it is only asked for a path under a guard that names
 /// programs, because every call costs reads in `/proc`. `client` yields the
 /// client of the SSH session, `None` in any doubt; it is only asked when a
-/// guard with an exception is about to refuse.
+/// guard with an exception or a temporary permission is about to refuse.
 ///
 /// Fails open: a poisoned lock refuses nothing.
 pub fn refuses(
@@ -197,6 +197,8 @@ fn refuse(
     chain: impl FnOnce() -> Vec<String>,
     client: impl FnOnce() -> Option<SshClient>,
 ) -> bool {
+    let file = std::path::Path::new(path);
+    let now = chrono::Utc::now();
     let path = deelpe_core::path::norm(path);
     let commands = std::cell::LazyCell::new(chain);
     let client = std::cell::LazyCell::new(client);
@@ -209,7 +211,7 @@ fn refuse(
                         .iter()
                         .any(|w| !w.is_empty() && cmd.contains(w.as_str()))
                 }))
-            && !g.exceptions.iter().any(|e| e.covers(*client))
+            && !g.lets_through(file, now, || *client)
     })
 }
 
@@ -309,7 +311,7 @@ impl TaintTable {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use deelpe_core::config::{GuardException, GuardProtocol};
+    use deelpe_core::config::{Grant, GuardException, GuardProtocol};
 
     /// The filter compares **both** sides normalized. A difference in
     /// casing or a different separator must not cause a protected folder to
@@ -372,7 +374,7 @@ mod tests {
                 Guard {
                     path: p.into(),
                     processes,
-                    exceptions: vec![],
+                    ..Default::default()
                 },
             )
         })
@@ -485,6 +487,68 @@ mod tests {
         g.pop();
         g[1].1.exceptions[0].protocol = GuardProtocol::Unknown;
         assert!(refuse(&g, file, Vec::new, || from("10.0.5.7")));
+    }
+
+    #[test]
+    fn a_temporary_permission_lets_its_clients_through_until_it_ends() {
+        let from = |ip: &str, sftp| {
+            Some(SshClient {
+                ip: ip.parse().unwrap(),
+                sftp,
+            })
+        };
+        let grant = |path: &str, to: &str, minutes| Grant {
+            path: path.into(),
+            to: vec![to.into()],
+            until: chrono::Utc::now() + chrono::Duration::minutes(minutes),
+        };
+        let exception = |protocol| GuardException {
+            protocol,
+            from: vec!["192.168.130.17".into()],
+        };
+        let file = "/srv/Vault/Offers/a.pdf";
+        let mut g = guards();
+        g[1].1.exceptions = vec![exception(GuardProtocol::Sftp)];
+        assert!(refuse(&g, file, Vec::new, || from("192.168.130.18", true)));
+
+        g[1].1.grants = vec![grant("", "192.168.130.18", 5)];
+        for ip in ["192.168.130.17", "192.168.130.18"] {
+            assert!(!refuse(&g, file, Vec::new, || from(ip, true)), "{ip}");
+        }
+        assert!(refuse(&g, file, Vec::new, || from("192.168.130.19", true)));
+        assert!(refuse(&g, file, Vec::new, || None), "client unknown");
+
+        // `cat` over SSH: only where the rule lets some client do that.
+        let cat = || from("192.168.130.18", false);
+        assert!(refuse(&g, file, Vec::new, cat));
+        g[1].1.exceptions = vec![exception(GuardProtocol::Ssh)];
+        assert!(!refuse(&g, file, Vec::new, cat));
+
+        // Without any exception as well, and no further than it says.
+        g[1].1.exceptions.clear();
+        for (path, to, minutes, open) in [
+            ("Offers", "192.168.130.0/24", 5, true),
+            ("Offers/a.pdf", "192.168.130.18", 5, true),
+            ("Offers/b.pdf", "192.168.130.18", 5, false),
+            ("", "192.168.130.18", 0, false),
+            ("", "192.168.130.18:22", 5, false),
+            ("", "client.example", 5, false),
+        ] {
+            g[1].1.grants = vec![grant(path, to, minutes)];
+            let refused = refuse(&g, file, Vec::new, || from("192.168.130.18", true));
+            assert_eq!(refused, !open, "{path} {to} {minutes}");
+        }
+
+        // A second guard over the same folder knows nothing of it.
+        g[1].1.grants = vec![grant("", "192.168.130.18", 5)];
+        g.push((
+            g[1].0.clone(),
+            Guard {
+                grants: vec![],
+                ..g[1].1.clone()
+            },
+        ));
+        assert!(refuse(&g, file, Vec::new, || from("192.168.130.18", true)));
     }
 
     #[test]
