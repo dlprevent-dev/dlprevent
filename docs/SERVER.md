@@ -361,11 +361,18 @@ host names count only at the browser connector.
   what it sends from other protected files still raises an alert.
 - It opens destinations on the network, nothing else: copies to a USB stick,
   a network drive or another folder are treated as before, and
-  [content rules](CONTENT.md) and the Linux open guard still apply.
+  [content rules](CONTENT.md) still apply.
+- **Linux open guard:** an SFTP client whose address is among the
+  destinations also gets through the [open guard](INSTALL.md#guarded-folders)
+  of the same rule, next to the clients under **Allow SFTP from**. Enter the
+  address or network without a port. Other programs over SSH get through only
+  if the rule uses **Allow all programs over SSH from**. The rule need not be
+  strict for this. A file the client has already opened stays open when the
+  permission ends. Another guard over the same folder still refuses.
 - Changing the folder of the rule suspends its permissions. Deleting the rule
   deletes them.
-- Needs agent 0.5.3 or newer. An older one ignores the permission and
-  keeps blocking.
+- Needs agent 0.5.3 or newer, for the open guard 0.5.4. An older one ignores
+  the permission and keeps blocking.
 
 **Enforce** enables the network cage (Windows workstations, Linux, and Macs
 with the network filter enabled in the app) and, on Windows, the browser

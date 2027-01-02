@@ -121,6 +121,26 @@ if command -v ausearch >/dev/null; then
     echo "  no SELinux denial ($(getenforce))"
 fi
 
+# A temporary permission for client 2, next to the exception for client 1.
+until=$(date -u -d '+60 seconds' '+%Y-%m-%dT%H:%M:%SZ')
+cp /etc/deelpe/config.json "$dir/without-grant.json"
+sed -i "s|\"exceptions\":|\"grants\":[{\"path\":\"\",\"to\":[\"10.77.2.7\",\"fd77:2::7\"],\"until\":\"$until\"}],&|" /etc/deelpe/config.json
+systemctl restart deelpe
+sleep 3
+echo "guarded, client 2 allowed until $until:"
+every let_in 1
+every let_in 2
+if ip netns exec guard2 ssh "${opts[@]}" guardext@10.77.2.1 cat "$dir/guard/key" 2>/dev/null; then
+    echo "cat over ssh passed" >&2
+    exit 1
+fi
+echo "  refused: cat over ssh from client 2"
+while (($(date +%s) <= $(date -d "$until" +%s))); do sleep 1; done
+echo "the permission has ended, without a restart:"
+every let_in 1
+every kept_out 2
+cp "$dir/without-grant.json" /etc/deelpe/config.json
+
 # From client 1 or 2: a command on the server, as guardext over ssh.
 over_ssh() { local n=$1; shift; ip netns exec "guard$n" timeout 30 ssh "${opts[@]}" "guardext@10.77.$n.1" "$@" 2>/dev/null; }
 sed -i 's/"protocol":"sftp"/"protocol":"ssh"/' /etc/deelpe/config.json

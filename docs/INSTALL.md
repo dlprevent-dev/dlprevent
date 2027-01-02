@@ -1485,6 +1485,8 @@ it included. Locally (`"ssh"` for all programs):
 
 - To refuse SFTP only and leave other programs alone, name the fragments
   `sftp-server` and `internal-sftp`.
+- To let another client in for a while only, give a
+  [temporary permission](SERVER.md#temporary-permissions) (agent 0.5.4).
 - An exception lifts the refusal of its own rule. Another guard over the same
   folder still refuses.
 - A program belongs to the session as long as it descends from it. One that

@@ -75,6 +75,37 @@ pub struct Guard {
     /// this guard only: any other one over the same file still refuses.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exceptions: Vec<GuardException>,
+    /// Clients let through for a while, see [`Guard::lets_through`].
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<Grant>,
+}
+
+impl Guard {
+    /// May this client open the file, which lies in the folder, at `now`?
+    /// `client` is only asked when an exception or a grant in force could
+    /// let it through.
+    ///
+    /// A grant names no protocol. It stands for SFTP, the way a file leaves
+    /// through a guard, and for every program over SSH only where the rule
+    /// itself lets some client do that.
+    pub fn lets_through(
+        &self,
+        file: &Path,
+        now: DateTime<Utc>,
+        client: impl Fn() -> Option<SshClient>,
+    ) -> bool {
+        let ssh = self
+            .exceptions
+            .iter()
+            .any(|e| e.protocol == GuardProtocol::Ssh);
+        self.exceptions.iter().any(|e| e.covers(client()))
+            || self.grants.iter().any(|g| {
+                g.in_force(&self.path, file, now)
+                    && client().is_some_and(|c| {
+                        (c.sftp || ssh) && crate::allow::allows(&g.to, Some(c.ip), None)
+                    })
+            })
+    }
 }
 
 /// Opens let through a guard because of who is at the other end of the
@@ -215,7 +246,8 @@ pub struct Strict {
 }
 
 /// A temporary permission: until `until`, what lies under `path` may also go
-/// to the destinations in `to`. Handed out by the central server with the
+/// to the destinations in `to`, and an SFTP client at one of these addresses
+/// gets through the open guard. Handed out by the central server with the
 /// rule. The device checks the end itself: it has to come on a machine that
 /// is offline, too.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +261,13 @@ pub struct Grant {
     pub until: DateTime<Utc>,
 }
 
+impl Grant {
+    /// Does it hold at `now` for this file, `folder` being that of the rule?
+    fn in_force(&self, folder: &Path, file: &Path, now: DateTime<Utc>) -> bool {
+        now < self.until && under(file, &folder.join(&self.path))
+    }
+}
+
 impl Strict {
     /// Where this file, which lies in the folder, may go at `now`: the
     /// rule's own list and that of every grant in force for the file.
@@ -237,7 +276,7 @@ impl Strict {
         let granted = self
             .grants
             .iter()
-            .filter(|g| now < g.until && under(&file, &self.path.join(&g.path)))
+            .filter(|g| g.in_force(&self.path, &file, now))
             .flat_map(|g| &g.to);
         self.allow.iter().chain(granted).cloned().collect()
     }

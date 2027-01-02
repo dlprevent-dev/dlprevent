@@ -1293,6 +1293,23 @@ mod tests {
         assert_eq!(end().await.status(), StatusCode::NO_CONTENT);
         assert_eq!(end().await.status(), StatusCode::NOT_FOUND);
         assert!(granted("a").await.is_null(), "ended by hand");
+
+        // A folder that is not strict: only the open guard, only on Linux,
+        // and only for clients it can tell.
+        set("UPDATE rules SET strict = false, enforce = false")
+            .await
+            .unwrap();
+        let guarded = |to: &str| json!({"rule_id":rule,"agent_id":a,"destinations":[to],"minutes":60,"reason":"tender"});
+        let status = |b| async { post(&admin, b).await.status() };
+        let sftp = guarded("192.168.130.18");
+        assert_eq!(status(sftp.clone()).await, StatusCode::BAD_REQUEST);
+        set("UPDATE rules SET linux_guard = '{}'").await.unwrap();
+        for to in ["192.168.130.18:22", "client.example"] {
+            assert_eq!(status(guarded(to)).await, StatusCode::BAD_REQUEST, "{to}");
+        }
+        assert_eq!(status(sftp).await, StatusCode::OK);
+        assert_eq!(granted("a").await[0]["to"], json!(["192.168.130.18"]));
+
         let log: Vec<(String, String)> = sqlx::query_as(
             "SELECT action, detail->>'reason' FROM audit_log WHERE action LIKE 'grant_%' ORDER BY id",
         )
@@ -1305,7 +1322,8 @@ mod tests {
             [
                 entry("grant_create"),
                 entry("grant_create"),
-                entry("grant_end")
+                entry("grant_end"),
+                entry("grant_create")
             ]
         );
     }

@@ -11,7 +11,7 @@
   // Polled, so that an expired one leaves the list.
   const res = resource(() => api<Grant[]>('/api/grants'), { poll: 30_000 });
   const grants = $derived(res.data ?? []);
-  const strict = $derived(rules.filter((r) => r.strict && r.enabled));
+  const folders = $derived(rules.filter((r) => (r.strict || r.linux_guard) && r.enabled));
   /// Nothing leaves through a file server: the device that sends is meant.
   const devices = $derived(agents.filter((a) => !a.revoked_at && a.kind !== 'windows_server'));
 
@@ -20,7 +20,7 @@
   let busy = $state(false);
 
   function open() {
-    form = { rule_id: strict[0]?.id ?? '', agent_id: devices[0]?.id ?? '', path: '', to: '', minutes: 60, reason: '' };
+    form = { rule_id: folders[0]?.id ?? '', agent_id: devices[0]?.id ?? '', path: '', to: '', minutes: 60, reason: '' };
     error = '';
   }
 
@@ -45,13 +45,13 @@
   }
 </script>
 
-{#if strict.length || grants.length}
+{#if folders.length || grants.length}
 <div class="card" style="margin-top:18px">
   <div style="display:flex;gap:12px;align-items:center;padding:16px 16px 0">
     <b>Temporary permissions</b>
-    {#if admin}<button class="btn sm" style="margin-left:auto" disabled={!strict.length || !devices.length} onclick={open}><Icon name="plus" size={14} /> New permission</button>{/if}
+    {#if admin}<button class="btn sm" style="margin-left:auto" disabled={!folders.length || !devices.length} onclick={open}><Icon name="plus" size={14} /> New permission</button>{/if}
   </div>
-  <p class="muted" style="padding:0 16px">For a while, one device may send a file or a folder out of a strict folder to the destinations you name.</p>
+  <p class="muted" style="padding:0 16px">For a while, one device may send a file or a folder out of a strict folder to the destinations you name. An SFTP client at one of these addresses also gets through the Linux open guard.</p>
   {#if res.error}
     <p class="error" style="padding:0 16px 16px">{res.error}</p>
   {:else if grants.length}
@@ -81,17 +81,17 @@
 {#if form}
   <Modal title="New temporary permission" subtitle="It ends by itself, on a device that is offline too." onclose={() => (form = null)}>
     <form id="grant-form" onsubmit={save}>
-      <div class="field"><label for="gr">Strict folder</label>
-        <select id="gr" bind:value={form.rule_id}>{#each strict as r}<option value={r.id}>{r.name} ({r.path})</option>{/each}</select></div>
+      <div class="field"><label for="gr">Folder</label>
+        <select id="gr" bind:value={form.rule_id}>{#each folders as r}<option value={r.id}>{r.name} ({r.path})</option>{/each}</select></div>
       <div class="field"><label for="ga">Device</label>
         <select id="ga" bind:value={form.agent_id}>{#each devices as a}<option value={a.id}>{a.name}</option>{/each}</select>
-        <div class="hint">It needs agent 0.5.3 or newer. An older one keeps blocking.</div></div>
+        <div class="hint">It needs agent 0.5.3 or newer, for SFTP through the Linux open guard 0.5.4. An older one keeps blocking.</div></div>
       <div class="field"><label for="gp">File or subfolder</label>
         <input id="gp" class="mono" type="text" bind:value={form.path} placeholder="Offers/plan.pdf" />
         <div class="hint">Within the folder above. Empty means <strong>the whole folder</strong>.</div></div>
       <div class="field"><label for="gt">May go to</label>
         <textarea id="gt" class="mono" rows="3" bind:value={form.to} placeholder="partner.example&#10;203.0.113.9:443" required></textarea>
-        <div class="hint">One per line, as in the rule. Host names count for browser uploads on Windows only; everything else needs the IP or network. Copies to a USB stick or a network drive stay forbidden.</div></div>
+        <div class="hint">One per line, as in the rule. Host names count for browser uploads on Windows only; everything else needs the IP or network. To let an SFTP client in, enter its address <strong>without a port</strong>. Copies to a USB stick or a network drive stay forbidden.</div></div>
       <div class="field"><label for="gm">For</label>
         <select id="gm" bind:value={form.minutes}>
           {#each [[15, '15 minutes'], [60, '1 hour'], [240, '4 hours'], [480, '8 hours'], [1440, '1 day'], [10080, '7 days']] as [m, label]}<option value={m}>{label}</option>{/each}

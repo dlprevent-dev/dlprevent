@@ -572,7 +572,7 @@ async fn report(
                 for rule in &mut rules {
                     rule.grants = grants
                         .iter()
-                        .filter(|g| r.strict && g.rule_id == r.id)
+                        .filter(|g| g.rule_id == r.id)
                         .map(|g| deelpe_core::config::Grant {
                             path: g.path.clone(),
                             to: g.destinations.clone(),
