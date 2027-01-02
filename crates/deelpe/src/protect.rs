@@ -118,14 +118,35 @@ fn immutable(path: &Path, on: bool) -> Result<bool> {
     Ok(true)
 }
 
-/// `/proc/self/exe` of a file that was replaced ends in " (deleted)"; then
-/// the new one under the old name is what has to be locked.
+/// `/proc/self/exe` follows the file: it ends in " (deleted)" after a package
+/// replaced the program and in ".old" after the agent did
+/// (`deelpe_core::update::swap`). What has to be locked is the new one under
+/// the old name.
 pub fn program() -> PathBuf {
-    std::env::current_exe()
-        .unwrap_or_default()
+    installed(&std::env::current_exe().unwrap_or_default())
+}
+
+fn installed(running: &Path) -> PathBuf {
+    running
         .to_string_lossy()
         .trim_end_matches(" (deleted)")
+        .trim_end_matches(".old")
         .into()
+}
+
+/// Agents up to 0.5.4 could make the previous program immutable while they
+/// were being replaced. It then cannot be removed, and no later update can move
+/// the program aside.
+pub fn open_previous_program() {
+    let mut old = program().into_os_string();
+    old.push(".old");
+    let old = Path::new(&old);
+    if !old.exists() {
+        return;
+    }
+    if let Err(e) = immutable(old, false) {
+        tracing::warn!("previous agent program not unlocked: {e:#}");
+    }
 }
 
 fn files() -> Vec<PathBuf> {
@@ -480,6 +501,24 @@ mod tests {
             }
         );
         assert_eq!(parse_unit(""), Unit::default());
+    }
+
+    /// An agent that has just replaced itself runs from `deelpe.old`. Locking
+    /// that one stopped every later update.
+    #[test]
+    fn after_an_update_the_new_program_is_the_one_to_lock() {
+        for running in [
+            "/usr/bin/deelpe",
+            "/usr/bin/deelpe (deleted)",
+            "/usr/bin/deelpe.old",
+            "/usr/bin/deelpe.old (deleted)",
+        ] {
+            assert_eq!(
+                installed(Path::new(running)),
+                Path::new("/usr/bin/deelpe"),
+                "{running}"
+            );
+        }
     }
 }
 

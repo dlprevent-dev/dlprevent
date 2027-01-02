@@ -628,6 +628,8 @@ async fn central_loop(
                 cstate.tally.ok(chrono::Utc::now());
                 // Reported in on the new program: the previous one is no
                 // longer needed as the way back.
+                #[cfg(target_os = "linux")]
+                crate::protect::open_previous_program();
                 deelpe_core::update::cleanup_old();
                 if !report.alerts.is_empty() {
                     tracing::info!("central: reported {accepted_alerts} alerts");
