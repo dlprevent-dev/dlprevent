@@ -4,7 +4,7 @@ Every package this project pulls in directly, grouped by the artifact that
 ships it. Purpose: before updating an app, see which packages that update
 touches.
 
-Snapshot: 2027-01-01, workspace version 0.5.4. Declared = the range in the
+Snapshot: 2027-01-02, workspace version 0.5.5. Declared = the range in the
 manifest, Resolved = what `Cargo.lock` / `package-lock.json` currently pin.
 Regenerate with the commands at the bottom.
 

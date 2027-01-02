@@ -309,7 +309,7 @@ sudo apt install ./deelpe-server_<new>.deb && sudo systemctl restart deelpe-serv
 **Prebuilt Docker image.** Use the Compose file that supports
 `DEELPE_SERVER_IMAGE`. Set it in `.env` to
 `ghcr.io/dlprevent-dev/dlprevent:latest` or pin a published tag such as
-`ghcr.io/dlprevent-dev/dlprevent:v0.5.4`. Change a pinned tag for each
+`ghcr.io/dlprevent-dev/dlprevent:v0.5.5`. Change a pinned tag for each
 upgrade. Private packages require a registry login with read access.
 
 ```bash
@@ -1569,6 +1569,18 @@ the manual way below; from then on the dashboard rolls out.
 After a dashboard update `dpkg -V deelpe` reports `/usr/bin/deelpe` as
 changed, and `dpkg -l` still shows the package's version. Both are expected;
 the next `apt install` of a `.deb` puts the package's file back.
+
+An agent up to 0.5.4 with tamper protection on can lock its previous program
+while it updates. From then on it logs `previous agent program stays: Operation
+not permitted`, and every later update shows as *update not picked up*. Neither
+a release nor a new package clears that. Once, as root on the device:
+
+```bash
+chattr -i /usr/bin/deelpe.old && rm -f /usr/bin/deelpe.old
+```
+
+The agent tries again within six hours, or after a restart of its service.
+Agents from 0.5.5 on clear the lock themselves.
 
 **By hand.** With [tamper protection](SERVER.md#tamper-protection) on, `apt`
 and `dnf` refuse an upgrade or a removal until the device is released, in the
